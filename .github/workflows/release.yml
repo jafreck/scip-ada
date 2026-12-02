@@ -29,12 +29,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Alire
-        uses: alire-project/setup-alire@v4
+        uses: alire-project/setup-alire@v6.0.0
         with:
-          version: 2.1.0
+          version: 2.1.1
 
       - name: Use private dependencies on Windows
         if: runner.os == 'Windows'
@@ -65,7 +65,7 @@ jobs:
         run: copy ${{ matrix.binary }} ${{ matrix.artifact }}
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}
@@ -77,10 +77,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -105,7 +105,7 @@ jobs:
           ls -la
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: scip-ada ${{ steps.version.outputs.version }}
           generate_release_notes: true
@@ -119,12 +119,14 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.ref }}
 
       - name: Install Alire
-        uses: alire-project/setup-alire@v4
+        uses: alire-project/setup-alire@v6.0.0
+        with:
+          version: 2.1.1
 
       - name: Publish to Alire community index
         run: alr publish --skip-build

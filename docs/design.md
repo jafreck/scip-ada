@@ -1,5 +1,16 @@
 # scip-ada Design Analysis
 
+> **Architecture Note:** As of the Libadalang-primary migration (#23), `scip-ada`
+> uses **Libadalang** directly as its sole single-pass semantic analysis engine,
+> eliminating the `gprbuild` / `.ali` compilation prerequisite and the dual
+> ALI+LAL pipeline. The original `.ali` vs Libadalang tradeoff analysis below is
+> preserved for historical context.
+>
+> Current discovery evaluates GPR source selection through GNATCOLL.Projects;
+> imported dependencies remain external. Recovery diagnostics, explicit
+> Unicode-scalar range encoding and source-only hardening tests are described
+> in [the integration notes](libadalang.md) and [contributing guide](../CONTRIBUTING.md).
+
 ## 1. Problem Statement
 
 No SCIP indexer exists for Ada/SPARK. The Sourcegraph SCIP ecosystem covers ~14 languages — Ada is not among them. Building `scip-ada` would enable Ada codebases to be indexed by any SCIP-consuming tool (Sourcegraph, Lore, etc.).

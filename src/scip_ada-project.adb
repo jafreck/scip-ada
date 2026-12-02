@@ -2,11 +2,20 @@ with Ada.Directories;
 with Ada.Strings.Fixed;
 with Ada.Text_IO;
 with Ada.Characters.Handling;
+with GNATCOLL.Projects;
+with GNATCOLL.VFS;
 
 package body SCIP_Ada.Project is
 
    use Ada.Strings.Fixed;
    use Ada.Directories;
+   package Prj renames GNATCOLL.Projects;
+   package VFS renames GNATCOLL.VFS;
+
+   procedure On_Project_Error (Msg : String) is
+   begin
+      Ada.Text_IO.Put_Line (Ada.Text_IO.Standard_Error, "[gpr] " & Msg);
+   end On_Project_Error;
 
    ---------------------------------------------------------------------------
    --  Internal helpers
@@ -74,12 +83,24 @@ package body SCIP_Ada.Project is
       return Ada.Directories.Full_Name (Path);
    end To_Full;
 
-   function To_Project_Relative
-     (Info : Project_Info;
-      Path : String) return String
+   function Is_Under_Root
+     (Project_Root : String;
+      Path         : String) return Boolean
    is
       Root : constant String :=
-        Ensure_Trailing_Sep (Normalize_Path (To_String (Info.Project_Root)));
+        Ensure_Trailing_Sep (Normalize_Path (To_Full (Project_Root)));
+      Full : constant String := Normalize_Path (To_Full (Path));
+   begin
+      return Full'Length >= Root'Length
+        and then Full (Full'First .. Full'First + Root'Length - 1) = Root;
+   end Is_Under_Root;
+
+   function To_Project_Relative
+     (Project_Root : String;
+      Path         : String) return String
+   is
+      Root : constant String :=
+        Ensure_Trailing_Sep (Normalize_Path (To_Full (Project_Root)));
       Full : constant String := Normalize_Path (To_Full (Path));
    begin
       if Full'Length >= Root'Length
@@ -119,8 +140,24 @@ package body SCIP_Ada.Project is
       return Ada.Characters.Handling.To_Lower (S);
    end To_Lower;
 
-   --  Extract a quoted string value from a GPR "for Attr use ""value"";"
-   --  Returns the value without quotes, or "" if not found.
+   --  Strip inline "--" comments from a GPR line (outside quoted strings).
+   function Strip_GPR_Comment (Line : String) return String is
+      In_Quotes : Boolean := False;
+   begin
+      for I in Line'Range loop
+         if Line (I) = '"' then
+            In_Quotes := not In_Quotes;
+         elsif not In_Quotes
+           and then Line (I) = '-'
+           and then I < Line'Last
+           and then Line (I + 1) = '-'
+         then
+            return Strip (Line (Line'First .. I - 1));
+         end if;
+      end loop;
+      return Strip (Line);
+   end Strip_GPR_Comment;
+
    function Extract_Quoted (Line : String) return String is
       Q1 : Natural;
       Q2 : Natural;
@@ -136,21 +173,20 @@ package body SCIP_Ada.Project is
       return Line (Q1 + 1 .. Q2 - 1);
    end Extract_Quoted;
 
-   --  Extract all quoted strings from a parenthesized list:
-   --    ("src/", "lib/")  ->  ["src/", "lib/"]
-   --  Handles multi-line accumulation.
    procedure Extract_String_List
      (Line   : String;
       Result : in out String_Vectors.Vector;
       Done   : out Boolean)
    is
-      Pos : Natural := Line'First;
+      Pos    : Natural := Line'First;
       Q1, Q2 : Natural;
    begin
       Done := Index (Line, ";") > 0;
       loop
+         exit when Pos > Line'Last;
          Q1 := Index (Line (Pos .. Line'Last), """");
          exit when Q1 = 0;
+         exit when Q1 >= Line'Last;
          Q2 := Index (Line (Q1 + 1 .. Line'Last), """");
          exit when Q2 = 0;
          Result.Append (To_Unbounded_String (Line (Q1 + 1 .. Q2 - 1)));
@@ -163,182 +199,175 @@ package body SCIP_Ada.Project is
    ---------------------------------------------------------------------------
 
    procedure Parse_GPR
-     (GPR_Path    : String;
-      Object_Dir  : out Unbounded_String;
-      Source_Dirs : out String_Vectors.Vector;
-      Proj_Name   : out Unbounded_String)
+     (GPR_Path       : String;
+      Source_Dirs    : out String_Vectors.Vector;
+      Excluded_Files : out String_Vectors.Vector;
+      Proj_Name      : out Unbounded_String)
    is
       use Ada.Text_IO;
 
-      File          : File_Type;
-      In_Source_Dirs : Boolean := False;
-      Done          : Boolean;
+      File             : File_Type;
+      In_Source_Dirs   : Boolean := False;
+      In_Excluded_List : Boolean := False;
+      Done             : Boolean;
    begin
-      Object_Dir  := To_Unbounded_String (".");
-      Proj_Name   := Null_Unbounded_String;
+      Proj_Name := Null_Unbounded_String;
 
       Open (File, In_File, GPR_Path);
       while not End_Of_File (File) loop
          declare
             Raw  : constant String := Get_Line (File);
-            Line : constant String := Strip (Raw);
+            Line : constant String := Strip_GPR_Comment (Raw);
             Low  : constant String := To_Lower (Line);
          begin
-            --  Accumulating Source_Dirs across multiple lines
-            if In_Source_Dirs then
+            if Line'Length = 0 then
+               null;
+            elsif In_Source_Dirs then
                Extract_String_List (Line, Source_Dirs, Done);
                In_Source_Dirs := not Done;
-
-            --  "project Foo is" — extract project name
-            elsif Low'Length > 8
-              and then Low (Low'First .. Low'First + 7) = "project "
+            elsif In_Excluded_List then
+               Extract_String_List (Line, Excluded_Files, Done);
+               In_Excluded_List := not Done;
+            elsif Index (Low, "project ") > 0
+              and then Proj_Name = Null_Unbounded_String
             then
+               --  Handle "project Foo is", "library project Foo is",
+               --  "standard project Foo is", etc.
                declare
-                  Rest : constant String :=
-                    Strip (Line (Line'First + 8 .. Line'Last));
-                  Sp : constant Natural := Index (Rest, " ");
+                  P_Pos : constant Natural := Index (Low, "project ");
+                  Rest  : constant String :=
+                    Strip (Line (P_Pos + 8 .. Line'Last));
+                  Sp    : constant Natural := Index (Rest, " ");
                begin
                   if Sp > 0 then
                      Proj_Name :=
                        To_Unbounded_String (Rest (Rest'First .. Sp - 1));
+                  elsif Rest'Length > 0 then
+                     Proj_Name := To_Unbounded_String (Rest);
                   end if;
                end;
-
-            --  "for Object_Dir use ""obj"";"
-            elsif Index (Low, "for object_dir use") > 0 then
-               declare
-                  Val : constant String := Extract_Quoted (Line);
-               begin
-                  if Val'Length > 0 then
-                     Object_Dir := To_Unbounded_String (Val);
-                  end if;
-               end;
-
-            --  "for Source_Dirs use (..."
             elsif Index (Low, "for source_dirs use") > 0 then
                Extract_String_List (Line, Source_Dirs, Done);
                In_Source_Dirs := not Done;
+            elsif Index (Low, "for excluded_source_files use") > 0 then
+               Extract_String_List (Line, Excluded_Files, Done);
+               In_Excluded_List := not Done;
             end if;
          end;
       end loop;
       Close (File);
 
-      --  Default Source_Dirs if none specified
       if Source_Dirs.Is_Empty then
          Source_Dirs.Append (To_Unbounded_String ("."));
       end if;
    end Parse_GPR;
 
    ---------------------------------------------------------------------------
-   --  Find all .ali files in a directory (non-recursive)
+   --  Ada source file discovery helpers
    ---------------------------------------------------------------------------
 
-   procedure Find_ALI_In_Dir
-     (Dir    : String;
-      Result : in out String_Vectors.Vector)
-   is
-      Search    : Search_Type;
-      Dir_Entry : Directory_Entry_Type;
+   function Is_Ada_Source (File_Name : String) return Boolean is
+      Low : constant String := To_Lower (File_Name);
    begin
-      if not Exists (Dir) or else Kind (Dir) /= Ada.Directories.Directory then
-         return;
-      end if;
-      Start_Search (Search, Dir, "*.ali", (Ordinary_File => True,
-                                           others => False));
-      while More_Entries (Search) loop
-         Get_Next_Entry (Search, Dir_Entry);
-         Result.Append
-           (To_Unbounded_String (Full_Name (Dir_Entry)));
-      end loop;
-      End_Search (Search);
-   end Find_ALI_In_Dir;
+      return Low'Length > 4
+        and then (Low (Low'Last - 3 .. Low'Last) = ".ads"
+                  or else Low (Low'Last - 3 .. Low'Last) = ".adb");
+   end Is_Ada_Source;
 
-   ---------------------------------------------------------------------------
-   --  Find all .ali files recursively
-   ---------------------------------------------------------------------------
-
-   procedure Find_ALI_Recursive
-     (Dir    : String;
-      Result : in out String_Vectors.Vector)
+   function Is_Excluded_Basename
+     (File_Name : String;
+      Excluded  : String_Vectors.Vector) return Boolean
    is
-      Search    : Search_Type;
-      Dir_Entry : Directory_Entry_Type;
+      Low : constant String := To_Lower (File_Name);
    begin
-      if not Exists (Dir) or else Kind (Dir) /= Ada.Directories.Directory then
-         return;
-      end if;
-
-      --  First, collect .ali files in this directory
-      Find_ALI_In_Dir (Dir, Result);
-
-      --  Then recurse into subdirectories
-      Start_Search (Search, Dir, "", (Ada.Directories.Directory => True,
-                                      others => False));
-      while More_Entries (Search) loop
-         Get_Next_Entry (Search, Dir_Entry);
-         declare
-            Name : constant String := Simple_Name (Dir_Entry);
-         begin
-            if Name /= "." and then Name /= ".." then
-               Find_ALI_Recursive (Full_Name (Dir_Entry), Result);
-            end if;
-         end;
+      for E of Excluded loop
+         if To_Lower (To_String (E)) = Low then
+            return True;
+         end if;
       end loop;
-      End_Search (Search);
-   end Find_ALI_Recursive;
+      return False;
+   end Is_Excluded_Basename;
 
-   function Find_File_Recursive
+   procedure Find_Sources_In_Dir
      (Dir      : String;
-      File_Name : String) return String
+      Excluded : String_Vectors.Vector;
+      Result   : in out String_Vectors.Vector)
    is
       Search    : Search_Type;
       Dir_Entry : Directory_Entry_Type;
    begin
       if not Exists (Dir) or else Kind (Dir) /= Ada.Directories.Directory then
-         return "";
+         return;
       end if;
-
-      Start_Search (Search, Dir, File_Name, (Ordinary_File => True,
-                                             others => False));
-      if More_Entries (Search) then
-         Get_Next_Entry (Search, Dir_Entry);
-         End_Search (Search);
-         return Full_Name (Dir_Entry);
-      end if;
-      End_Search (Search);
-
-      Start_Search (Search, Dir, "", (Ada.Directories.Directory => True,
-                                      others => False));
+      Start_Search (Search, Dir, "", (Ordinary_File => True,
+                                      others        => False));
       while More_Entries (Search) loop
          Get_Next_Entry (Search, Dir_Entry);
          declare
             Name : constant String := Simple_Name (Dir_Entry);
          begin
-            if Name /= "." and then Name /= ".." then
-               declare
-                  Match : constant String :=
-                    Find_File_Recursive (Full_Name (Dir_Entry), File_Name);
-               begin
-                  if Match'Length > 0 then
-                     End_Search (Search);
-                     return Match;
-                  end if;
-               end;
+            if Is_Ada_Source (Name)
+              and then not Is_Excluded_Basename (Name, Excluded)
+            then
+               Result.Append
+                 (To_Unbounded_String
+                    (Normalize_Path (Full_Name (Dir_Entry))));
             end if;
          end;
       end loop;
       End_Search (Search);
+   end Find_Sources_In_Dir;
 
-      return "";
-   end Find_File_Recursive;
+   procedure Find_Sources_Recursive
+     (Dir      : String;
+      Excluded : String_Vectors.Vector;
+      Result   : in out String_Vectors.Vector)
+   is
+      Search    : Search_Type;
+      Dir_Entry : Directory_Entry_Type;
+   begin
+      if not Exists (Dir) or else Kind (Dir) /= Ada.Directories.Directory then
+         return;
+      end if;
+
+      Find_Sources_In_Dir (Dir, Excluded, Result);
+
+      Start_Search (Search, Dir, "", (Ada.Directories.Directory => True,
+                                      others                    => False));
+      while More_Entries (Search) loop
+         Get_Next_Entry (Search, Dir_Entry);
+         declare
+            Name : constant String := Simple_Name (Dir_Entry);
+         begin
+            if Name'Length > 0 and then Name (Name'First) /= '.' then
+               Find_Sources_Recursive
+                 (Full_Name (Dir_Entry), Excluded, Result);
+            end if;
+         end;
+      end loop;
+      End_Search (Search);
+   end Find_Sources_Recursive;
+
+   procedure Sort_And_Deduplicate (Vec : in out String_Vectors.Vector) is
+      package Sort is new String_Vectors.Generic_Sorting ("<");
+      Deduped : String_Vectors.Vector;
+   begin
+      Sort.Sort (Vec);
+      for Item of Vec loop
+         if Deduped.Is_Empty or else Deduped.Last_Element /= Item then
+            Deduped.Append (Item);
+         end if;
+      end loop;
+      Vec := Deduped;
+   end Sort_And_Deduplicate;
 
    ---------------------------------------------------------------------------
    --  Parse_Alire_Toml — extract name and version from alire.toml
    ---------------------------------------------------------------------------
 
    procedure Parse_Alire_Toml
-     (Dir          : String;
-      Alire_Name   : out Unbounded_String;
+     (Dir           : String;
+      Alire_Name    : out Unbounded_String;
       Alire_Version : out Unbounded_String)
    is
       use Ada.Text_IO;
@@ -355,11 +384,10 @@ package body SCIP_Ada.Project is
       Open (File, In_File, Path);
       while not End_Of_File (File) loop
          declare
-            Raw : constant String := Get_Line (File);
+            Raw  : constant String := Get_Line (File);
             Line : constant String := Strip (Raw);
             Low  : constant String := To_Lower (Line);
          begin
-            --  Match: name = "..." or version = "..."
             if Low'Length > 7
               and then Low (Low'First .. Low'First + 6) = "name = "
             then
@@ -391,44 +419,101 @@ package body SCIP_Ada.Project is
    ---------------------------------------------------------------------------
 
    function Discover_From_GPR (GPR_Path : String) return Project_Info is
-      Info       : Project_Info;
-      Object_Dir : Unbounded_String;
-      Abs_GPR    : constant String := To_Full (GPR_Path);
-      GPR_Dir    : constant String :=
+      Info           : Project_Info;
+      Raw_Dirs       : String_Vectors.Vector;
+      Excluded_Files : String_Vectors.Vector;
+      Abs_GPR        : constant String := To_Full (GPR_Path);
+      GPR_Dir        : constant String :=
         Normalize_Path (Containing_Directory (Abs_GPR));
+      Env            : Prj.Project_Environment_Access;
+      Tree           : Prj.Project_Tree;
+      Files          : VFS.File_Array_Access;
+      Seen_Names     : String_Vectors.Vector;
    begin
-      Parse_GPR (Abs_GPR, Object_Dir, Info.Source_Dirs, Info.Project_Name);
       Info.Project_Root := To_Unbounded_String (GPR_Dir);
+      Prj.Initialize (Env);
+      begin
+         Tree.Load
+           (Root_Project_Path   => VFS.Create (VFS."+" (Abs_GPR)),
+            Env                 => Env,
+            Errors              => On_Project_Error'Access,
+            Report_Missing_Dirs => False);
+         Info.Project_Name :=
+           To_Unbounded_String (Tree.Root_Project.Name);
+         Files := Tree.Root_Project.Extended_Projects_Source_Files;
+         for File of Files.all loop
+            declare
+               Path : constant String :=
+                 Normalize_Path (VFS."+" (File.Full_Name));
+               Base : constant Unbounded_String :=
+                 To_Unbounded_String (To_Lower (Simple_Name (Path)));
+            begin
+               --  Imports are resolution-only. Inherited sources are local
+               --  only under this index root; the extending file wins.
+               if To_Lower (Tree.Info (File).Language) = "ada"
+                 and then not Seen_Names.Contains (Base)
+               then
+                  Seen_Names.Append (Base);
+                  if Is_Under_Root (GPR_Dir, Path) then
+                     Info.Source_Files.Append (To_Unbounded_String (Path));
+                     Info.Source_Dirs.Append
+                       (To_Unbounded_String (Containing_Directory (Path)));
+                  end if;
+               end if;
+            end;
+         end loop;
+         VFS.Unchecked_Free (Files);
+         Tree.Unload;
+         Prj.Free (Env);
+         Info.GPR_Loaded := True;
+         Sort_And_Deduplicate (Info.Source_Files);
+         Sort_And_Deduplicate (Info.Source_Dirs);
+         Parse_Alire_Toml (GPR_Dir, Info.Alire_Name, Info.Alire_Version);
+         return Info;
+      exception
+         when Prj.Invalid_Project =>
+            Tree.Unload;
+            Prj.Free (Env);
+            Ada.Text_IO.Put_Line
+              (Ada.Text_IO.Standard_Error,
+               "warning: GPR project load failed; falling back to " &
+               "Auto_Provider with limited literal Source_Dirs discovery " &
+               "(no variables, cases, naming rules or imported projects)");
+      end;
 
-      --  Resolve Source_Dirs to absolute paths
-      for I in 1 .. Natural (Info.Source_Dirs.Length) loop
+      Parse_GPR (Abs_GPR, Raw_Dirs, Excluded_Files, Info.Project_Name);
+
+      for Raw of Raw_Dirs loop
          declare
-            Rel : constant String :=
-              To_String (Info.Source_Dirs (Positive (I)));
-            Raw_Path : constant String := Make_Absolute (GPR_Dir, Rel);
+            Rel       : constant String := Normalize_Path (To_String (Raw));
+            Recursive : constant Boolean :=
+              Rel'Length >= 2
+              and then Rel (Rel'Last - 1 .. Rel'Last) = "**";
+            Base_Rel  : constant String :=
+              (if Recursive then
+                 (if Rel = "**" then "."
+                  else Normalize_Path (Rel (Rel'First .. Rel'Last - 2)))
+               else Rel);
+            Raw_Path  : constant String := Make_Absolute (GPR_Dir, Base_Rel);
+            Full_Dir  : constant String := Normalize_Path (To_Full (Raw_Path));
          begin
-            Info.Source_Dirs.Replace_Element
-              (Positive (I),
-               To_Unbounded_String (To_Full (Raw_Path)));
+            if Exists (Full_Dir)
+              and then Kind (Full_Dir) = Ada.Directories.Directory
+            then
+               Info.Source_Dirs.Append (To_Unbounded_String (Full_Dir));
+               if Recursive then
+                  Find_Sources_Recursive
+                    (Full_Dir, Excluded_Files, Info.Source_Files);
+               else
+                  Find_Sources_In_Dir
+                    (Full_Dir, Excluded_Files, Info.Source_Files);
+               end if;
+            end if;
          end;
       end loop;
 
-      --  Find .ali files in the (resolved) Object_Dir
-      declare
-         Abs_Obj : constant String :=
-           Make_Absolute (GPR_Dir, To_String (Object_Dir));
-      begin
-         Find_ALI_In_Dir (Abs_Obj, Info.ALI_Files);
-      end;
+      Sort_And_Deduplicate (Info.Source_Files);
 
-      --  Sort ALI files for deterministic output ordering
-      declare
-         package Sort is new String_Vectors.Generic_Sorting ("<");
-      begin
-         Sort.Sort (Info.ALI_Files);
-      end;
-
-      --  Check for alire.toml in project root
       Parse_Alire_Toml (GPR_Dir, Info.Alire_Name, Info.Alire_Version);
 
       return Info;
@@ -441,71 +526,18 @@ package body SCIP_Ada.Project is
    function Discover_From_Directory (Dir_Path : String) return Project_Info is
       Info    : Project_Info;
       Abs_Dir : constant String := Normalize_Path (To_Full (Dir_Path));
+      Empty   : String_Vectors.Vector;
    begin
-      Info.Project_Name := To_Unbounded_String
-        (Simple_Name (Abs_Dir));
+      Info.Project_Name := To_Unbounded_String (Simple_Name (Abs_Dir));
       Info.Project_Root := To_Unbounded_String (Abs_Dir);
       Info.Source_Dirs.Append (To_Unbounded_String (Abs_Dir));
 
-      Find_ALI_Recursive (Abs_Dir, Info.ALI_Files);
+      Find_Sources_Recursive (Abs_Dir, Empty, Info.Source_Files);
+      Sort_And_Deduplicate (Info.Source_Files);
 
-      --  Sort ALI files for deterministic output ordering
-      declare
-         package Sort is new String_Vectors.Generic_Sorting ("<");
-      begin
-         Sort.Sort (Info.ALI_Files);
-      end;
-
-      --  Check for alire.toml in directory root
       Parse_Alire_Toml (Abs_Dir, Info.Alire_Name, Info.Alire_Version);
 
       return Info;
    end Discover_From_Directory;
-
-   ---------------------------------------------------------------------------
-   --  Resolve_Source_Path
-   ---------------------------------------------------------------------------
-
-   function Resolve_Source_Path
-     (Info      : Project_Info;
-      ALI_Path  : String) return String
-   is
-      Normalized_ALI_Path : constant String := Normalize_Path (ALI_Path);
-   begin
-      --  Try each source dir; if the file exists there, return
-      --  a project-relative path.
-      for Dir of Info.Source_Dirs loop
-         declare
-            Candidate : constant String :=
-              Normalize_Path
-                (Ensure_Trailing_Sep (To_String (Dir)) & Normalized_ALI_Path);
-         begin
-            if Exists (Candidate) then
-               return To_Project_Relative (Info, Candidate);
-            end if;
-         end;
-      end loop;
-
-      --  Some platforms/toolchains report source-dir paths differently enough
-      --  that the direct join above can miss. Fall back to searching the
-      --  declared source dirs for the basename before giving up.
-      declare
-         Base_Name : constant String := Simple_Name (Normalized_ALI_Path);
-      begin
-         for Dir of Info.Source_Dirs loop
-            declare
-               Match : constant String :=
-                 Find_File_Recursive (To_String (Dir), Base_Name);
-            begin
-               if Match'Length > 0 then
-                  return To_Project_Relative (Info, Match);
-               end if;
-            end;
-         end loop;
-      end;
-
-      --  Not found in any source dir; return as-is
-      return ALI_Path;
-   end Resolve_Source_Path;
 
 end SCIP_Ada.Project;

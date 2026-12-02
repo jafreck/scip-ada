@@ -5,18 +5,17 @@ with Ada.Strings.Fixed;
 with Ada.Directories;
 with Ada.Exceptions;
 with SCIP_Ada.Project;
-with SCIP_Ada.ALI.Parser;
-with SCIP_Ada.ALI.Types;
+with SCIP_Ada.LAL.Analyzer;
+with SCIP_Ada.LAL.Types;
 with SCIP_Ada.SCIP.Emitter;
 with SCIP_Ada.SCIP.Symbols;
-with SCIP_Ada.LAL.Enricher;
-with SCIP_Ada.LAL.Relationships;
 
 package body SCIP_Ada.CLI is
 
    use Ada.Text_IO;
    use Ada.Command_Line;
    use Ada.Strings.Unbounded;
+   use type Ada.Directories.File_Kind;
 
    Run_Success : Boolean := True;
 
@@ -69,33 +68,31 @@ package body SCIP_Ada.CLI is
    begin
       Put_Line ("Usage: scip_ada index [OPTIONS]");
       New_Line;
-      Put_Line ("Index an Ada project and produce a SCIP index file.");
+      Put_Line ("Index Ada source code directly and produce a SCIP index.");
       New_Line;
       Put_Line ("Options:");
-      Put_Line ("  --project, -p <file.gpr>  " &
+      Put_Line ("  --project, -p <file.gpr>    " &
                 "GPR project file to index");
-      Put_Line ("  --ali-dir, -d <path>      " &
-                "Directory containing .ali files");
-      Put_Line ("  --output, -o <path>       " &
+      Put_Line ("  --source-dir, -s <path>     " &
+                "Directory of Ada source files (.ads/.adb)");
+      Put_Line ("  --output, -o <path>         " &
                 "Output file (default: index.scip)");
-      Put_Line ("  --verbose                 " &
+      Put_Line ("  --verbose                   " &
                 "Show detailed progress information");
-      Put_Line ("  --quiet, -q               " &
-                "Suppress all output except errors");
-      Put_Line ("  --exclude <pattern>       " &
+      Put_Line ("  --quiet, -q                 " &
+                "Suppress progress (not warnings/errors)");
+      Put_Line ("  --exclude <pattern>         " &
                 "Exclude files matching pattern (repeatable)");
-      Put_Line ("  --no-enrich               " &
-                "Skip libadalang enrichment pass");
-      Put_Line ("  --package-manager <name>  " &
+      Put_Line ("  --package-manager <name>    " &
                 "Package manager (e.g., alire, gpr)");
-      Put_Line ("  --package-name <name>     " &
-                "Package/crate name (default: GPR project name)");
-      Put_Line ("  --package-version <ver>   " &
-                "Package version (default: 0.0.0)");
-      Put_Line ("  --help, -h                " &
+      Put_Line ("  --package-name <name>       " &
+                "Package/crate name (default: alire.toml or GPR name)");
+      Put_Line ("  --package-version <ver>     " &
+                "Package version (default: alire.toml or '.')");
+      Put_Line ("  --help, -h                  " &
                 "Show this help message");
       New_Line;
-      Put_Line ("Either --project or --ali-dir must be specified.");
+      Put_Line ("Either --project or --source-dir must be specified.");
    end Print_Index_Usage;
 
    procedure Print_Version is
@@ -127,11 +124,10 @@ package body SCIP_Ada.CLI is
 
    procedure Run_Index is
       Project_Path : Unbounded_String := Null_Unbounded_String;
-      ALI_Dir_Path : Unbounded_String := Null_Unbounded_String;
+      Source_Dir   : Unbounded_String := Null_Unbounded_String;
       Output_Path  : Unbounded_String := To_Unbounded_String ("index.scip");
       Level        : Verbosity_Level := Normal;
       Excludes     : Exclude_Vectors.Vector;
-      Do_Enrich    : Boolean := SCIP_Ada.LAL.Enricher.Is_Available;
       Pkg_Manager  : Unbounded_String := Null_Unbounded_String;
       Pkg_Name     : Unbounded_String := Null_Unbounded_String;
       Pkg_Version  : Unbounded_String := Null_Unbounded_String;
@@ -156,14 +152,14 @@ package body SCIP_Ada.CLI is
                I := I + 1;
                Project_Path := To_Unbounded_String (Argument (I));
 
-            elsif Arg = "--ali-dir" or else Arg = "-d" then
+            elsif Arg = "--source-dir" or else Arg = "-s" then
                if I = Argument_Count then
-                  Log_Error ("--ali-dir requires an argument");
+                  Log_Error ("--source-dir requires an argument");
                   Run_Success := False;
                   return;
                end if;
                I := I + 1;
-               ALI_Dir_Path := To_Unbounded_String (Argument (I));
+               Source_Dir := To_Unbounded_String (Argument (I));
 
             elsif Arg = "--output" or else Arg = "-o" then
                if I = Argument_Count then
@@ -188,12 +184,6 @@ package body SCIP_Ada.CLI is
                end if;
                I := I + 1;
                Excludes.Append (To_Unbounded_String (Argument (I)));
-
-            elsif Arg = "--enrich" then
-               Do_Enrich := True;
-
-            elsif Arg = "--no-enrich" then
-               Do_Enrich := False;
 
             elsif Arg = "--package-manager" then
                if I = Argument_Count then
@@ -231,11 +221,11 @@ package body SCIP_Ada.CLI is
          I := I + 1;
       end loop;
 
-      --  Validate: need exactly one of --project or --ali-dir
+      --  Validate: need exactly one of --project or --source-dir
       if Project_Path = Null_Unbounded_String
-        and then ALI_Dir_Path = Null_Unbounded_String
+        and then Source_Dir = Null_Unbounded_String
       then
-         Log_Error ("either --project or --ali-dir must be specified");
+         Log_Error ("either --project or --source-dir must be specified");
          New_Line (Standard_Error);
          Print_Index_Usage;
          Run_Success := False;
@@ -243,14 +233,20 @@ package body SCIP_Ada.CLI is
       end if;
 
       if Project_Path /= Null_Unbounded_String
-        and then ALI_Dir_Path /= Null_Unbounded_String
+        and then Source_Dir /= Null_Unbounded_String
       then
-         Log_Error ("--project and --ali-dir are mutually exclusive");
+         Log_Error ("--project and --source-dir are mutually exclusive");
          Run_Success := False;
          return;
       end if;
 
-      --  Discover project
+      if Output_Path = Null_Unbounded_String then
+         Log_Error ("output path must not be empty");
+         Run_Success := False;
+         return;
+      end if;
+
+      --  Discover project sources
       declare
          Info : SCIP_Ada.Project.Project_Info;
       begin
@@ -263,41 +259,52 @@ package body SCIP_Ada.CLI is
                   Run_Success := False;
                   return;
                end if;
+               if Ada.Directories.Kind (GPR) /=
+                 Ada.Directories.Ordinary_File
+               then
+                  Log_Error ("project path is not a file: " & GPR);
+                  Run_Success := False;
+                  return;
+               end if;
                Log_Verbose (Level, "Discovering project from: " & GPR);
                Info := SCIP_Ada.Project.Discover_From_GPR (GPR);
             end;
          else
             declare
-               Dir : constant String := To_String (ALI_Dir_Path);
+               Dir : constant String := To_String (Source_Dir);
             begin
                if not Ada.Directories.Exists (Dir) then
                   Log_Error ("directory not found: " & Dir);
                   Run_Success := False;
                   return;
                end if;
-               Log_Verbose (Level, "Discovering ALI files in: " & Dir);
+               if Ada.Directories.Kind (Dir) /= Ada.Directories.Directory then
+                  Log_Error ("source path is not a directory: " & Dir);
+                  Run_Success := False;
+                  return;
+               end if;
+               Log_Verbose (Level, "Discovering Ada sources in: " & Dir);
                Info := SCIP_Ada.Project.Discover_From_Directory (Dir);
             end;
          end if;
 
          Log_Verbose (Level, "Project: " & To_String (Info.Project_Name));
          Log_Verbose (Level, "Found" &
-                      Natural'Image (Natural (Info.ALI_Files.Length)) &
-                      " ALI file(s)");
+                      Natural'Image (Natural (Info.Source_Files.Length)) &
+                      " Ada source file(s)");
 
-         if Info.ALI_Files.Is_Empty then
-            Log_Error ("no .ali files found");
+         if Info.Source_Files.Is_Empty then
+            Log_Error ("no Ada source files (.ads/.adb) found");
             Run_Success := False;
             return;
          end if;
 
-         --  Default package identity from project.
-         --  Prefer alire.toml metadata when available; fall back to
-         --  the GPR project name.
-         if Pkg_Name = Null_Unbounded_String
-           and then Info.Alire_Name /= Null_Unbounded_String
-         then
-            Pkg_Name := Info.Alire_Name;
+         --  Default package identity from project: prefer alire.toml metadata
+         --  when available; fall back to GPR project name.
+         if Info.Alire_Name /= Null_Unbounded_String then
+            if Pkg_Name = Null_Unbounded_String then
+               Pkg_Name := Info.Alire_Name;
+            end if;
             if Pkg_Manager = Null_Unbounded_String then
                Pkg_Manager := To_Unbounded_String ("alire");
             end if;
@@ -321,355 +328,70 @@ package body SCIP_Ada.CLI is
             Pkg_Version := To_Unbounded_String (".");
          end if;
 
-         --  Filter excluded files
+         --  Apply --exclude filters
          declare
-            use SCIP_Ada.Project.String_Vectors;
             Filtered : SCIP_Ada.Project.String_Vectors.Vector;
          begin
-            for ALI_Path of Info.ALI_Files loop
-               if not Is_Excluded (To_String (ALI_Path), Excludes) then
-                  Filtered.Append (ALI_Path);
+            for Src_Path of Info.Source_Files loop
+               if not Is_Excluded (To_String (Src_Path), Excludes) then
+                  Filtered.Append (Src_Path);
                else
-                  Log_Verbose (Level,
-                               "Excluding: " & To_String (ALI_Path));
+                  Log_Verbose (Level, "Excluding: " & To_String (Src_Path));
                end if;
             end loop;
-            Info.ALI_Files := Filtered;
+            Info.Source_Files := Filtered;
          end;
 
-         if Info.ALI_Files.Is_Empty then
-            Log_Error ("all .ali files were excluded");
+         if Info.Source_Files.Is_Empty then
+            Log_Error ("all Ada source files were excluded");
             Run_Success := False;
             return;
          end if;
 
-         --  Parse ALI files
+         --  Analyze sources directly via Libadalang
          declare
-            use SCIP_Ada.SCIP.Emitter;
-            ALI_Count   : constant Natural :=
-              Natural (Info.ALI_Files.Length);
-            Parsed      : ALI_File_Array (1 .. ALI_Count);
-            Parse_Count : Natural := 0;
-            Fail_Count  : Natural := 0;
+            Abs_GPR : constant String :=
+              (if Project_Path /= Null_Unbounded_String
+                 and then Info.GPR_Loaded
+               then Ada.Directories.Full_Name (To_String (Project_Path))
+               else "");
+            Model   : constant SCIP_Ada.LAL.Types.Semantic_Model :=
+              SCIP_Ada.LAL.Analyzer.Analyze_Project
+                (Project_Path => Abs_GPR,
+                 Source_Files => Info.Source_Files,
+                 Project_Root => To_String (Info.Project_Root),
+                 Verbose      => Level = Verbose);
+            Pkg_Ctx : constant SCIP_Ada.SCIP.Symbols.Symbol_Context :=
+              SCIP_Ada.SCIP.Symbols.Make_Context
+                (To_String (Pkg_Manager),
+                 To_String (Pkg_Name),
+                 To_String (Pkg_Version));
+            Out_File : constant String := To_String (Output_Path);
          begin
-            for Idx in 1 .. ALI_Count loop
-               declare
-                  Path : constant String :=
-                    To_String (Info.ALI_Files.Element (Idx));
-               begin
-                  Log_Verbose (Level, "Parsing: " & Path);
-                  Parsed (Idx) :=
-                    SCIP_Ada.ALI.Parser.Parse (Path);
+            Log_Verbose
+              (Level,
+               "Extracted" &
+               Natural'Image (Natural (Model.Entities.Length)) &
+               " entity(ies) and" &
+               Natural'Image (Natural (Model.Occurrences.Length)) &
+               " occurrence(s)");
+            Log_Verbose (Level, "Emitting SCIP index to: " & Out_File);
 
-                  --  Resolve source paths relative to project
-                  for F_Idx in 1 ..
-                    Natural (Parsed (Idx).Files.Length)
-                  loop
-                     declare
-                        Old_Path : constant String :=
-                          To_String
-                            (Parsed (Idx).Files.Element (F_Idx).Path);
-                        New_Path : constant String :=
-                          SCIP_Ada.Project.Resolve_Source_Path
-                            (Info, Old_Path);
-                        Entry_Copy : SCIP_Ada.ALI.Types.File_Entry :=
-                          Parsed (Idx).Files.Element (F_Idx);
-                     begin
-                        Entry_Copy.Path :=
-                          To_Unbounded_String (New_Path);
-                        Parsed (Idx).Files.Replace_Element
-                          (F_Idx, Entry_Copy);
-                     end;
-                  end loop;
-
-                  Parse_Count := Parse_Count + 1;
-               exception
-                  when E : others =>
-                     Log_Error ("failed to parse: " & Path &
-                                " (" &
-                                Ada.Exceptions.Exception_Message (E) &
-                                ")");
-                     Fail_Count := Fail_Count + 1;
-               end;
-            end loop;
-
-            if Parse_Count = 0 then
-               Log_Error ("no ALI files could be parsed");
-               Run_Success := False;
-               return;
-            end if;
-
-            --  Run LAL enrichment pass if enabled
-            if Do_Enrich then
-               Log_Verbose (Level, "Running enrichment pass...");
-               declare
-                  Enrich_Count : Natural := 0;
-                  Enrich_Map   : SCIP_Ada.SCIP.Emitter.Enrichment_Map :=
-                    SCIP_Ada.SCIP.Emitter.Empty_Enrichment;
-               begin
-                  for Idx in Parsed'Range loop
-                     for F_Idx in 1 ..
-                       Natural (Parsed (Idx).Files.Length)
-                     loop
-                        declare
-                           Src_Path : constant String :=
-                             To_String
-                               (Parsed (Idx).Files.Element
-                                  (F_Idx).Path);
-                           Full_Path : constant String :=
-                             (if Ada.Directories.Exists (Src_Path)
-                              then Src_Path
-                              else To_String (Info.Project_Root) &
-                                   "/" & Src_Path);
-                        begin
-                           if Ada.Directories.Exists (Full_Path) then
-                              declare
-                                 Data : constant
-                                   SCIP_Ada.LAL.Enricher
-                                     .Enrichment_Data :=
-                                   SCIP_Ada.LAL.Enricher.Enrich_File
-                                     (Full_Path);
-                              begin
-                                 --  Wire signatures into enrichment map
-                                 for Sig of Data.Sigs loop
-                                    Enrich_Map.Add_Signature
-                                      (Src_Path,
-                                       Sig.Line,
-                                       To_String (Sig.Full_Signature));
-                                 end loop;
-                                 --  Wire doc comments into enrichment map
-                                 for DC of Data.Doc_Comments loop
-                                    Enrich_Map.Add_Doc_Comment
-                                      (Src_Path,
-                                       DC.Line,
-                                       To_String (DC.Doc_Comment));
-                                 end loop;
-                                 --  Wire relationships into enrichment map
-                                 for Rel of Data.Rels loop
-                                    declare
-                                       use SCIP_Ada.SCIP.Symbols;
-                                       Ctx   : constant Symbol_Context :=
-                                         Make_Context
-                                           (To_String (Pkg_Manager),
-                                            To_String (Pkg_Name),
-                                            To_String (Pkg_Version));
-                                       Chain : Descriptor_Vectors.Vector;
-                                    begin
-                                       --  Build scope descriptors from
-                                       --  Parent_Scope if available.
-                                       if Length (Rel.Parent_Scope) > 0
-                                       then
-                                          declare
-                                             Scope : constant String :=
-                                               To_String
-                                                 (Rel.Parent_Scope);
-                                             Start : Positive :=
-                                               Scope'First;
-                                             Dot   : Natural;
-                                          begin
-                                             loop
-                                                Dot :=
-                                                  Ada.Strings.Fixed.Index
-                                                    (Scope
-                                                       (Start
-                                                        .. Scope'Last),
-                                                     ".");
-                                                if Dot > 0 then
-                                                   Chain.Append
-                                                     ((Name =>
-                                                         To_Unbounded_String
-                                                           (Scope
-                                                              (Start
-                                                               .. Dot - 1)),
-                                                       Kind =>
-                                                         Namespace,
-                                                       Overload => 0));
-                                                   Start := Dot + 1;
-                                                else
-                                                   --  Last segment is
-                                                   --  the type scope.
-                                                   Chain.Append
-                                                     ((Name =>
-                                                         To_Unbounded_String
-                                                           (Scope
-                                                              (Start
-                                                               .. Scope
-                                                                    'Last)),
-                                                       Kind =>
-                                                         Type_Descriptor,
-                                                       Overload => 0));
-                                                   exit;
-                                                end if;
-                                             end loop;
-                                          end;
-                                       end if;
-
-                                       case Rel.Kind is
-                                          when SCIP_Ada.LAL.Relationships
-                                                 .Extends
-                                             | SCIP_Ada.LAL.Relationships
-                                                 .Implements =>
-                                             Chain.Append
-                                               ((Name     =>
-                                                   Rel.Parent_Name,
-                                                 Kind     =>
-                                                   Type_Descriptor,
-                                                 Overload => 0));
-                                             Enrich_Map.Add_Relationship
-                                               (Src_Path,
-                                                Rel.Child_Line,
-                                                To_String
-                                                  (Rel.Child_Name),
-                                                Build_Symbol (Ctx, Chain),
-                                                Is_Implementation  => False,
-                                                Is_Type_Definition => True);
-                                          when SCIP_Ada.LAL.Relationships
-                                                 .Overrides =>
-                                             Chain.Append
-                                               ((Name     =>
-                                                   Rel.Parent_Name,
-                                                 Kind     => Method,
-                                                 Overload => 0));
-                                             Enrich_Map.Add_Relationship
-                                               (Src_Path,
-                                                Rel.Child_Line,
-                                                To_String
-                                                  (Rel.Child_Name),
-                                                Build_Symbol (Ctx, Chain),
-                                                Is_Implementation  => True,
-                                                Is_Type_Definition => False);
-                                       end case;
-                                    end;
-                                 end loop;
-                                 --  Wire kind overrides into enrichment map
-                                 for KO of Data.Kind_Overrides loop
-                                    Enrich_Map.Add_Kind_Override
-                                      (Src_Path,
-                                       KO.Line,
-                                       KO.Kind_Value);
-                                    if Ada.Strings.Unbounded.Length
-                                         (KO.Display_Name) > 0
-                                    then
-                                       Enrich_Map.Add_Display_Name_Override
-                                         (Src_Path,
-                                          KO.Line,
-                                          To_String (KO.Display_Name));
-                                    end if;
-                                 end loop;
-                                 Enrich_Count := Enrich_Count + 1;
-                                 Log_Verbose
-                                   (Level,
-                                    "Enriched: " & Src_Path &
-                                    " (" &
-                                    Ada.Strings.Fixed.Trim
-                                      (Natural'Image
-                                         (Natural (Data.Sigs.Length)),
-                                       Ada.Strings.Left) &
-                                    " signatures," &
-                                    Natural'Image
-                                      (Natural (Data.Doc_Comments.Length)) &
-                                    " doc comments," &
-                                    Natural'Image
-                                      (Natural (Data.Rels.Length)) &
-                                    " relationships," &
-                                    Natural'Image
-                                      (Natural
-                                         (Data.Kind_Overrides.Length)) &
-                                    " kind overrides)");
-                              end;
-                           end if;
-                        exception
-                           when E : others =>
-                              Log_Verbose
-                                (Level,
-                                 "Enrichment failed for " &
-                                 Src_Path & ": " &
-                                 Ada.Exceptions.Exception_Message
-                                   (E));
-                        end;
-                     end loop;
-                  end loop;
-                  Log_Verbose (Level,
-                               "Enriched" &
-                               Natural'Image (Enrich_Count) &
-                               " source file(s)");
-
-                  --  Emit SCIP index with enrichment
-                  Enrich_Map.Pkg_Context :=
-                    SCIP_Ada.SCIP.Symbols.Make_Context
-                      (To_String (Pkg_Manager),
-                       To_String (Pkg_Name),
-                       To_String (Pkg_Version));
-                  declare
-                     Out_File : constant String :=
-                       To_String (Output_Path);
-                     Root     : constant String :=
-                       To_String (Info.Project_Root);
-                     Valid    : ALI_File_Array (1 .. Parse_Count);
-                     V_Idx   : Natural := 0;
-                  begin
-                     for Idx in Parsed'Range loop
-                        if not Parsed (Idx).Files.Is_Empty then
-                           V_Idx := V_Idx + 1;
-                           Valid (V_Idx) := Parsed (Idx);
-                        end if;
-                     end loop;
-
-                     Log_Verbose
-                       (Level, "Emitting SCIP index to: " & Out_File);
-                     Emit_Index
-                       (ALI_Files    => Valid (1 .. V_Idx),
-                        Output_Path  => Out_File,
-                        Project_Root => Root,
-                        Enrichment   => Enrich_Map,
-                        Source_Dirs  => Info.Source_Dirs);
-                  end;
-               end;
-            else
-               Log_Verbose (Level, "Enrichment disabled");
-
-               --  Emit SCIP index without enrichment
-               declare
-                  No_Enrich : SCIP_Ada.SCIP.Emitter.Enrichment_Map :=
-                    Empty_Enrichment;
-                  Out_File : constant String := To_String (Output_Path);
-                  Root     : constant String :=
-                    To_String (Info.Project_Root);
-                  Valid    : ALI_File_Array (1 .. Parse_Count);
-                  V_Idx   : Natural := 0;
-               begin
-                  No_Enrich.Pkg_Context :=
-                    SCIP_Ada.SCIP.Symbols.Make_Context
-                      (To_String (Pkg_Manager),
-                       To_String (Pkg_Name),
-                       To_String (Pkg_Version));
-                  for Idx in Parsed'Range loop
-                     if not Parsed (Idx).Files.Is_Empty then
-                        V_Idx := V_Idx + 1;
-                        Valid (V_Idx) := Parsed (Idx);
-                     end if;
-                  end loop;
-
-                  Log_Verbose
-                    (Level, "Emitting SCIP index to: " & Out_File);
-                  Emit_Index
-                    (ALI_Files    => Valid (1 .. V_Idx),
-                     Output_Path  => Out_File,
-                     Project_Root => Root,
-                     Enrichment   => No_Enrich,
-                     Source_Dirs  => Info.Source_Dirs);
-               end;
-            end if;
+            SCIP_Ada.SCIP.Emitter.Emit_Index
+              (Model       => Model,
+               Output_Path => Out_File,
+               Pkg_Context => Pkg_Ctx);
 
             Log_Info (Level, "Indexed" &
-                      Natural'Image (Parse_Count) & " file(s) -> " &
-                      To_String (Output_Path));
-            if Fail_Count > 0 then
-               Log_Info (Level, "Warning:" &
-                         Natural'Image (Fail_Count) &
-                         " file(s) failed to parse");
-            end if;
+                      Natural'Image (Natural (Info.Source_Files.Length)) &
+                      " file(s) -> " & Out_File);
          end;
+      exception
+         when E : others =>
+            Log_Error
+              ("indexing failed: " & Ada.Exceptions.Exception_Name (E) &
+               ": " & Ada.Exceptions.Exception_Message (E));
+            Run_Success := False;
       end;
    end Run_Index;
 
@@ -682,7 +404,9 @@ package body SCIP_Ada.CLI is
       Run_Success := True;
 
       if Argument_Count = 0 then
+         Log_Error ("no command specified");
          Print_Usage;
+         Run_Success := False;
          return;
       end if;
 

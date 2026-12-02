@@ -5,188 +5,169 @@
 //        kind Namespace
   
      --  Basic record type for delta aggregates
-//             ^^^^^ reference scip-ada . Ada2022 . Value#
      type Point is record
-//       ^^^^^^^^ reference scip-ada . Ada2022 . Is_Valid().
-//        ^^^^^ definition scip-ada . Ada2022 . Point#
-//        kind Class
+//        ^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Point#
+//        kind Struct
 //        documentation
 //        > Basic record type for delta aggregates
-//               ^^^^^^^^ reference scip-ada . Ada2022 . Is_Valid().
         X : Integer := 0;
-//      ^ definition scip-ada . Ada2022 . X.
-//      kind Variable
+//      ^ definition scip-ada . Ada2022 . Ada2022_Types/Point#X.
+//      kind Field
+//          ^^^^^^^ reference scip-ada gnat standard . Standard/Integer#
         Y : Integer := 0;
-//      ^ definition scip-ada . Ada2022 . Y.
-//      kind Variable
-//                                       ^^^^^^^^^^^^ reference scip-ada . Ada2022 . Positive_Int#
+//      ^ definition scip-ada . Ada2022 . Ada2022_Types/Point#Y.
+//      kind Field
+//          ^^^^^^^ reference scip-ada gnat standard . Standard/Integer#
      end record;
-//             ^^^^^ reference scip-ada . Ada2022 . Point#
   
-//              ^^^^^ reference scip-ada . Ada2022 . Value.
-//                       ^ reference scip-ada . Ada2022 . V.
      --  Record with more fields for aggregate testing
-//       ^^^^ reference scip-ada . Ada2022 . Make().
-//           ^^^^ reference scip-ada . Ada2022 . Make().
-//                        ^^^^^^^^^^^^^ reference scip-ada . Ada2022 . Ada2022_Types/
      type Color is record
-//        ^^^^^ definition scip-ada . Ada2022 . Color#
-//        kind Class
+//        ^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Color#
+//        kind Struct
 //        documentation
 //        > Record with more fields for aggregate testing
         R : Integer := 0;
-//      ^ definition scip-ada . Ada2022 . R.
-//      kind Variable
-//                         ^^^^^^^^^^^^ reference scip-ada . Ada2022 . Positive_Int#
+//      ^ definition scip-ada . Ada2022 . Ada2022_Types/Color#R.
+//      kind Field
+//          ^^^^^^^ reference scip-ada gnat standard . Standard/Integer#
         G : Integer := 0;
-//      ^ definition scip-ada . Ada2022 . G.
-//      kind Variable
+//      ^ definition scip-ada . Ada2022 . Ada2022_Types/Color#G.
+//      kind Field
+//          ^^^^^^^ reference scip-ada gnat standard . Standard/Integer#
         B : Integer := 0;
-//      ^ definition scip-ada . Ada2022 . B.
-//      kind Variable
-//             ^^^^^ reference scip-ada . Ada2022 . Value#
-//                   ^^^^^ reference scip-ada . Ada2022 . Value.
+//      ^ definition scip-ada . Ada2022 . Ada2022_Types/Color#B.
+//      kind Field
+//          ^^^^^^^ reference scip-ada gnat standard . Standard/Integer#
         A : Integer := 255;
-//      ^ definition scip-ada . Ada2022 . A.
-//      kind Variable
-//       ^^^ reference scip-ada . Ada2022 . Get().
-//          ^^^ reference scip-ada . Ada2022 . Get().
+//      ^ definition scip-ada . Ada2022 . Ada2022_Types/Color#A.
+//      kind Field
+//          ^^^^^^^ reference scip-ada gnat standard . Standard/Integer#
      end record;
-//             ^^^^^ reference scip-ada . Ada2022 . Color#
   
      --  Array types for iterated component associations
-//                           ^ reference scip-ada . Ada2022 . S#
      type Int_Array is array (Positive range <>) of Integer;
-//        ^^^^^^^^^^^^^^^^^^ definition scip-ada . Ada2022 . `Int_Array(integer)`#
+//        ^^^^^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Int_Array#
 //        kind Type
 //        documentation
 //        > Array types for iterated component associations
+//                            ^^^^^^^^ reference scip-ada gnat standard . Standard/Positive#
+//                                                  ^^^^^^^ reference scip-ada gnat standard . Standard/Integer#
      type Fixed_Array is array (1 .. 5) of Integer;
-//        ^^^^^ reference scip-ada . Ada2022 . Point#
-//        ^^^^^^^^^^^^^^^^^^^^ definition scip-ada . Ada2022 . `Fixed_Array(integer)`#
+//        ^^^^^^^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Fixed_Array#
 //        kind Type
+//                                         ^^^^^^^ reference scip-ada gnat standard . Standard/Integer#
      type Matrix is array (1 .. 3, 1 .. 3) of Integer;
-//       ^^^^ reference scip-ada . Ada2022 . Area().
-//        ^^^^^^^^^^^^^^^ definition scip-ada . Ada2022 . `Matrix(integer)`#
+//        ^^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Matrix#
 //        kind Type
-//           ^^^^ reference scip-ada . Ada2022 . Area().
+//                                            ^^^^^^^ reference scip-ada gnat standard . Standard/Integer#
   
      --  Type with Default_Initial_Condition (Ada 2022 contract aspect)
-//                 ^^^^^ reference scip-ada . Ada2022 . Point#
      type Positive_Int is private
-//        ^^^^^^^^^^^^ definition scip-ada . Ada2022 . Positive_Int#
-//        kind Class
+//        ^^^^^^^^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Positive_Int#
+//        kind Type
 //        documentation
 //        > Type with Default_Initial_Condition (Ada 2022 contract aspect)
        with Default_Initial_Condition => Is_Valid (Positive_Int);
-//                       ^ reference scip-ada . Ada2022 . S#
-//                                  ^ reference scip-ada . Ada2022 . S#
-//                                    ^^^^^^ reference scip-ada . Ada2022 . Radius.
-//                                       ^^^^^^^^ reference scip-ada . Ada2022 . Is_Valid().
+//                                       ^^^^^^^^ reference scip-ada . Ada2022 . Ada2022_Types/Is_Valid().
+//                                                 ^^^^^^^^^^^^ reference scip-ada . Ada2022 . Ada2022_Types/Positive_Int#
   
-//       ^^^^ reference scip-ada . Ada2022 . Area().
-//           ^^^^ reference scip-ada . Ada2022 . Area().
      function Is_Valid (Value : Positive_Int) return Boolean;
-//            ^^^^^^^^ definition scip-ada . Ada2022 . Is_Valid().
+//            ^^^^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Is_Valid().
 //            kind Function
-//                      ^^^^^ definition scip-ada . Ada2022 . Value#
-//                      kind Struct
-//                         ^^^^^ reference scip-ada . Ada2022 . Color#
-//                              ^^^^^^^^^^^^ reference scip-ada . Ada2022 . Positive_Int#
+//                      ^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Is_Valid().(Value)
+//                      kind Parameter
+//                              ^^^^^^^^^^^^ reference scip-ada . Ada2022 . Ada2022_Types/Positive_Int#
+//                                                   ^^^^^^^ reference scip-ada gnat standard . Standard/Boolean#
      function Make (V : Positive) return Positive_Int;
-//    ^^^^^^^^^^^^^ reference scip-ada . Ada2022 . Ada2022_Types/
-//            ^^^^ definition scip-ada . Ada2022 . Make().
+//            ^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Make().
 //            kind Function
-//                 ^^^^^^^^^^^^^ reference scip-ada . Ada2022 . Ada2022_Types/
-//                  ^ definition scip-ada . Ada2022 . V.
-//                  kind Variable
-//                                       ^^^^^^^^^^^^ reference scip-ada . Ada2022 . Positive_Int#
+//                  ^ definition scip-ada . Ada2022 . Ada2022_Types/Make().(V)
+//                  kind Parameter
+//                      ^^^^^^^^ reference scip-ada gnat standard . Standard/Positive#
+//                                       ^^^^^^^^^^^^ reference scip-ada . Ada2022 . Ada2022_Types/Positive_Int#
      function Get (Value : Positive_Int) return Positive;
-//            ^^^ definition scip-ada . Ada2022 . Get().
+//            ^^^ definition scip-ada . Ada2022 . Ada2022_Types/Get().
 //            kind Function
-//                         ^^^^^^^^^^^^ reference scip-ada . Ada2022 . Positive_Int#
+//                 ^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Get().(Value)
+//                 kind Parameter
+//                         ^^^^^^^^^^^^ reference scip-ada . Ada2022 . Ada2022_Types/Positive_Int#
+//                                              ^^^^^^^^ reference scip-ada gnat standard . Standard/Positive#
   
      --  Tagged type for class-wide / extension testing
      type Shape is tagged record
-//        ^^^^^ definition scip-ada . Ada2022 . Shape#
+//        ^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Shape#
 //        kind Class
 //        documentation
 //        > Tagged type for class-wide / extension testing
         Name : String (1 .. 10) := (others => ' ');
-//      ^^^^ definition scip-ada . Ada2022 . Name.
-//      kind Variable
+//      ^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Shape#Name.
+//      kind Field
+//             ^^^^^^ reference scip-ada gnat standard . Standard/String#
      end record;
-//             ^^^^^ reference scip-ada . Ada2022 . Shape#
   
      function Area (S : Shape) return Float;
-//            ^^^^ definition scip-ada . Ada2022 . Area().
+//            ^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Area().
 //            kind Function
-//            ^^^^^ reference scip-ada . Ada2022 . Shape#
-//                  ^ definition scip-ada . Ada2022 . S#
-//                  kind Struct
-//                      ^^^^^ reference scip-ada . Ada2022 . Shape#
+//                  ^ definition scip-ada . Ada2022 . Ada2022_Types/Area().(S)
+//                  kind Parameter
+//                      ^^^^^ reference scip-ada . Ada2022 . Ada2022_Types/Shape#
+//                                    ^^^^^ reference scip-ada gnat standard . Standard/Float#
   
-//                      ^^^^^^^^^^^^^^^^^^^^ reference scip-ada . Ada2022 . `Fixed_Array(integer)`#
      type Circle is new Shape with record
-//        ^^^^^^ definition scip-ada . Ada2022 . Circle#
+//        ^^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Circle#
 //        kind Class
-//        relationship scip-ada . Ada2022 . Ada2022_Types#Shape# type_definition
-//                      ^^^^^ reference scip-ada . Ada2022 . Shape#
+//        relationship scip-ada . Ada2022 . Ada2022_Types/Shape# type_definition
+//                      ^^^^^ reference scip-ada . Ada2022 . Ada2022_Types/Shape#
         Radius : Float := 0.0;
-//      ^^^^^^ definition scip-ada . Ada2022 . Radius.
-//      kind Variable
+//      ^^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Circle#Radius.
+//      kind Field
+//               ^^^^^ reference scip-ada gnat standard . Standard/Float#
      end record;
-//             ^^^^^^ reference scip-ada . Ada2022 . Circle#
   
      overriding function Area (S : Circle) return Float;
-//                       ^^^^^^ reference scip-ada . Ada2022 . Circle#
-//                                 ^^^^^^ reference scip-ada . Ada2022 . Circle#
+//                       ^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Area(+1).
+//                       kind Function
+//                       relationship scip-ada . Ada2022 . Ada2022_Types/Area(). implementation
+//                             ^ definition scip-ada . Ada2022 . Ada2022_Types/Area(+1).(S)
+//                             kind Parameter
+//                                 ^^^^^^ reference scip-ada . Ada2022 . Ada2022_Types/Circle#
+//                                                ^^^^^ reference scip-ada gnat standard . Standard/Float#
   
      --  Enumeration for various tests
      type Direction is (North, South, East, West);
-//        ^^^^^^^^^ definition scip-ada . Ada2022 . Direction#
+//        ^^^^^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Direction#
 //        kind Enum
 //        documentation
 //        > Enumeration for various tests
-//                      ^^^^^ definition scip-ada . Ada2022 . North.
+//                      ^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Direction#North.
 //                      kind EnumMember
-//                      documentation
-//                      > Enumeration for various tests
-//                             ^^^^^ definition scip-ada . Ada2022 . South.
+//                             ^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Direction#South.
 //                             kind EnumMember
-//                             documentation
-//                             > Enumeration for various tests
-//                                    ^^^^ definition scip-ada . Ada2022 . East.
+//                                    ^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Direction#East.
 //                                    kind EnumMember
-//                                    documentation
-//                                    > Enumeration for various tests
-//                                          ^^^^ definition scip-ada . Ada2022 . West.
+//                                          ^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Direction#West.
 //                                          kind EnumMember
-//                                          documentation
-//                                          > Enumeration for various tests
-//                                               ^^^^^^^^^ reference scip-ada . Ada2022 . Direction#
   
      --  Access type
      type Int_Access is access all Integer;
-//        ^^^^^^^^^^^^^^^^^^^ definition scip-ada . Ada2022 . `Int_Access(integer)`#
+//        ^^^^^^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Int_Access#
 //        kind Type
 //        documentation
 //        > Access type
+//                                 ^^^^^^^ reference scip-ada gnat standard . Standard/Integer#
   
   private
      type Positive_Int is record
-//        ^^^^^^^^^^^^ definition scip-ada . Ada2022 . Positive_Int#
-//        kind Class
+//        ^^^^^^^^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Positive_Int#
+//        kind Type
 //        documentation
 //        > Type with Default_Initial_Condition (Ada 2022 contract aspect)
-//        ^^^^^^^^^^^^^ reference scip-ada . Ada2022 . Ada2022_Types/
         Value : Positive := 1;
-//      ^^^^^ definition scip-ada . Ada2022 . Value.
-//      kind Variable
+//      ^^^^^ definition scip-ada . Ada2022 . Ada2022_Types/Positive_Int#Value.
+//      kind Field
+//              ^^^^^^^^ reference scip-ada gnat standard . Standard/Positive#
      end record;
-//             ^^^^^^^^^^^^ reference scip-ada . Ada2022 . Positive_Int#
   
   end Ada2022_Types;
 //    ^^^^^^^^^^^^^ reference scip-ada . Ada2022 . Ada2022_Types/
-//                 ^^^^^^^^^^^^^ reference scip-ada . Ada2022 . Ada2022_Types/
   

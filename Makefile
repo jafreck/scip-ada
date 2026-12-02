@@ -1,32 +1,24 @@
-.PHONY: build build-minimal test test-minimal e2e e2e-repos check format clean docker-image docker-test
+.PHONY: build test e2e e2e-repos check format clean docker-image docker-test
 
 # Ensure alr is on the PATH
 export PATH := $(HOME)/bin:$(PATH)
 
-MINIMAL_BUILD_FLAGS := -- -XENRICH=no
 DOCKER_IMAGE ?= scip-ada-dev
 DOCKER_PLATFORM ?= linux/amd64
 DOCKER_PLATFORM_ARG = $(if $(strip $(DOCKER_PLATFORM)),--platform $(DOCKER_PLATFORM),)
 DOCKER_ALIRE_DIR ?= /tmp/alire
-DOCKER_TOOLCHAIN := gnat_native=15.2.1 gprbuild=25.0.1
+DOCKER_TOOLCHAIN := gnat_native=15.3.1 gprbuild=25.0.1
 
 build:
 	alr build
 
-build-minimal:
-	alr build $(MINIMAL_BUILD_FLAGS)
-
 test: build
 	alr exec -- gprbuild -P tests/scip_ada_tests.gpr
-	./bin/test_runner
-
-test-minimal:
-	alr build $(MINIMAL_BUILD_FLAGS)
-	alr exec -- gprbuild -P tests/scip_ada_tests.gpr
-	./bin/test_runner
+	alr exec -- ./bin/test_runner
 
 e2e: build
 	bash tests/e2e_test.sh
+	bash tests/regression_test.sh
 
 e2e-repos: build
 	bash tests/e2e_repos_test.sh

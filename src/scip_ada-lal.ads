@@ -1,9 +1,6 @@
---  SCIP_Ada.LAL — Libadalang-based enrichment
+--  SCIP_Ada.LAL — Libadalang-based semantic analysis
 --
---  Parent package for the LAL enrichment subsystem.
---  When built with ENRICH=yes, children use Libadalang to extract
---  signatures, documentation comments, and type relationships.
---  When built with ENRICH=no, children are no-op stubs.
+--  Parent package for the LAL-primary analysis subsystem.
 
 package SCIP_Ada.LAL is
    pragma Pure;

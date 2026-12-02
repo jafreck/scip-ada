@@ -68,70 +68,75 @@ package body Test_Project is
       AUnit.Assertions.Assert
         (Has_Suffix (Info.Source_Dirs, "lib"), "gpr: has lib dir");
 
-      Assert_Eq_Nat (Natural (Info.ALI_Files.Length), 2,
-                     "gpr: ali file count");
+      Assert_Eq_Nat (Natural (Info.Source_Files.Length), 2,
+                     "gpr: source file count");
       AUnit.Assertions.Assert
-        (Has_Suffix (Info.ALI_Files, "main.ali"),
-         "gpr: has main.ali");
+        (Has_Suffix (Info.Source_Files, "src/main.ads"),
+         "gpr: has src/main.ads");
       AUnit.Assertions.Assert
-        (Has_Suffix (Info.ALI_Files, "utils.ali"),
-         "gpr: has utils.ali");
+        (Has_Suffix (Info.Source_Files, "lib/utils.ads"),
+         "gpr: has lib/utils.ads");
    end Test_Discover_GPR;
 
    procedure Test_Discover_Directory
      (T : in out SCIP_Ada.Tests.Fixture)
    is
       pragma Unreferenced (T);
-      Dir  : constant String := Fixtures & "project_fixture/obj";
+      Dir  : constant String := Fixtures & "project_fixture";
       Info : constant Project_Info := Discover_From_Directory (Dir);
    begin
       AUnit.Assertions.Assert
         (To_String (Info.Project_Name),
-         "obj",
+         "project_fixture",
          "dir: project name");
-      Assert_Eq_Nat (Natural (Info.ALI_Files.Length), 2,
-                     "dir: ali file count");
+      Assert_Eq_Nat (Natural (Info.Source_Files.Length), 2,
+                     "dir: source file count");
       AUnit.Assertions.Assert
-        (Has_Suffix (Info.ALI_Files, "main.ali"),
-         "dir: has main.ali");
+        (Has_Suffix (Info.Source_Files, "src/main.ads"),
+         "dir: has src/main.ads");
       AUnit.Assertions.Assert
-        (Has_Suffix (Info.ALI_Files, "utils.ali"),
-         "dir: has utils.ali");
+        (Has_Suffix (Info.Source_Files, "lib/utils.ads"),
+         "dir: has lib/utils.ads");
    end Test_Discover_Directory;
 
-   procedure Test_Resolve_Source_Path
+   procedure Test_Project_Relative_Path
      (T : in out SCIP_Ada.Tests.Fixture)
    is
       pragma Unreferenced (T);
       GPR  : constant String := Fixtures & "project_fixture/test_project.gpr";
       Info : constant Project_Info := Discover_From_GPR (GPR);
+      Root : constant String := To_String (Info.Project_Root);
    begin
       AUnit.Assertions.Assert
-        (Resolve_Source_Path (Info, "main.ads"),
+        (To_Project_Relative (Root, Root & "/src/main.ads"),
          "src/main.ads",
-         "resolve: main.ads -> src/main.ads");
+         "relative: src/main.ads");
       AUnit.Assertions.Assert
-        (Resolve_Source_Path (Info, "utils.ads"),
+        (To_Project_Relative (Root, Root & "/lib/utils.ads"),
          "lib/utils.ads",
-         "resolve: utils.ads -> lib/utils.ads");
+         "relative: lib/utils.ads");
       AUnit.Assertions.Assert
-        (Resolve_Source_Path (Info, "nonexistent.ads"),
-         "nonexistent.ads",
-         "resolve: nonexistent.ads unchanged");
-   end Test_Resolve_Source_Path;
+        (Is_Under_Root (Root, Root & "/src/main.ads"),
+         "under_root: src/main.ads is under project root");
+      AUnit.Assertions.Assert
+        (not Is_Under_Root (Root, "/tmp/unrelated.ads"),
+         "under_root: external file is not under project root");
+   end Test_Project_Relative_Path;
 
    procedure Test_Default_Source_Dirs
      (T : in out SCIP_Ada.Tests.Fixture)
    is
       pragma Unreferenced (T);
-      Dir  : constant String := Fixtures;
+      Dir  : constant String := Fixtures & "hello/src";
       Info : constant Project_Info := Discover_From_Directory (Dir);
    begin
       Assert_Eq_Nat (Natural (Info.Source_Dirs.Length), 1,
                      "default: source_dirs count");
+      Assert_Eq_Nat (Natural (Info.Source_Files.Length), 1,
+                     "default: found hello.adb");
       AUnit.Assertions.Assert
-        (Natural (Info.ALI_Files.Length) >= 1,
-         "default: found ali files in fixtures dir");
+        (Has_Suffix (Info.Source_Files, "hello.adb"),
+         "default: has hello.adb");
    end Test_Default_Source_Dirs;
 
 end Test_Project;

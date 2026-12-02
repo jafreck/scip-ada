@@ -24,12 +24,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Alire
-        uses: alire-project/setup-alire@v4
+        uses: alire-project/setup-alire@v6.0.0
         with:
-          version: 2.1.0
+          version: 2.1.1
 
       - name: Use private dependencies on Windows
         if: runner.os == 'Windows'
@@ -51,11 +51,11 @@ jobs:
 
       - name: Run tests (Unix)
         if: runner.os != 'Windows'
-        run: ./bin/test_runner
+        run: alr exec -- ./bin/test_runner
 
       - name: Run tests (Windows)
         if: runner.os == 'Windows'
-        run: .\bin\test_runner.exe
+        run: alr exec -- .\bin\test_runner.exe
 
       - name: Install scip CLI
         if: runner.os == 'Linux'
@@ -66,8 +66,8 @@ jobs:
             | tar xz -C "$HOME/bin"
           chmod +x "$HOME/bin/scip"
 
-      - name: Run E2E snapshot tests
+      - name: Run E2E snapshots and hardening regressions
         if: runner.os == 'Linux'
         run: |
           export PATH="$HOME/bin:$PATH"
-          bash tests/e2e_test.sh
+          make e2e

@@ -1,6 +1,6 @@
   with Ada.Text_IO;
-//     ^^^ reference scip-ada . Hello . Ada/
-//         ^^^^^^^ reference scip-ada . Hello . Text_IO/
+//     ^^^ reference scip-ada gnat ada_runtime . Ada/
+//         ^^^^^^^ reference scip-ada gnat ada_runtime . Ada/Text_IO/
   
   --  Main entry point; prints a greeting message
   procedure Hello is
@@ -8,18 +8,16 @@
 //          kind Function
 //          documentation
 //          > Main entry point; prints a greeting message
-//          ^^^^^ definition scip-ada . Hello . Hello().
-//          kind Function
-//          documentation
-//          > Main entry point; prints a greeting message
      Message : constant String := "Hello, World!";
-//   ^^^^^^^ definition scip-ada . Hello . Message.
-//   kind Variable
+//   ^^^^^^^ definition local 1
+//   kind Constant
+//                      ^^^^^^ reference scip-ada gnat standard . Standard/String#
   begin
      Ada.Text_IO.Put_Line (Message);
-//               ^^^^^^^^ reference scip-ada . Hello . Put_Line().
-//                         ^^^^^^^ reference scip-ada . Hello . Message.
+//   ^^^ reference scip-ada gnat ada_runtime . Ada/
+//       ^^^^^^^ reference scip-ada gnat ada_runtime . Ada/Text_IO/
+//               ^^^^^^^^ reference scip-ada gnat ada_runtime . Ada/Text_IO/Put_Line(+1).
+//                         ^^^^^^^ reference local 1
   end Hello;
 //    ^^^^^ reference scip-ada . Hello . Hello().
-//         ^^^^^ reference scip-ada . Hello . Hello().
   

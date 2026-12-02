@@ -11,12 +11,6 @@ tags = ["scip", "ada", "indexer", "code-navigation", "sourcegraph", "spark"]
 
 executables = ["scip_ada"]
 
-[gpr-externals]
-ENRICH = ["yes", "no"]
-
-[gpr-set-externals]
-ENRICH = "yes"
-
 [[depends-on]]
 aunit = "^26.0.0"
 

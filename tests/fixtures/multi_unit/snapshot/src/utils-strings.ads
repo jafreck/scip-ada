@@ -1,17 +1,18 @@
   package Utils.Strings is
 //        ^^^^^ reference scip-ada . Multi_Unit . Utils/
-//              ^^^^^^^ definition scip-ada . Multi_Unit . Strings/
+//              ^^^^^^^ definition scip-ada . Multi_Unit . Utils/Strings/
 //              kind Namespace
      function Repeat_Char (C : Character; Count : Natural) return String;
-//            ^^^^^^^^^^^ definition scip-ada . Multi_Unit . Repeat_Char().
+//            ^^^^^^^^^^^ definition scip-ada . Multi_Unit . Utils/Strings/Repeat_Char().
 //            kind Function
-//                         ^ definition scip-ada . Multi_Unit . C.
-//                         kind Variable
-//                                        ^^^^^ definition scip-ada . Multi_Unit . Count.
-//                                        kind Variable
+//                         ^ definition scip-ada . Multi_Unit . Utils/Strings/Repeat_Char().(C)
+//                         kind Parameter
+//                             ^^^^^^^^^ reference scip-ada gnat standard . Standard/Character#
+//                                        ^^^^^ definition scip-ada . Multi_Unit . Utils/Strings/Repeat_Char().(Count)
+//                                        kind Parameter
+//                                                ^^^^^^^ reference scip-ada gnat standard . Standard/Natural#
+//                                                                ^^^^^^ reference scip-ada gnat standard . Standard/String#
   end Utils.Strings;
-//          ^^^^^^^ reference scip-ada . Multi_Unit . Strings/
-//                 ^^^^^^^ reference scip-ada . Multi_Unit . Strings/
-//                            ^^^^^ reference scip-ada . Multi_Unit . Count.
-//                                                 ^ reference scip-ada . Multi_Unit . C.
+//    ^^^^^ reference scip-ada . Multi_Unit . Utils/
+//          ^^^^^^^ reference scip-ada . Multi_Unit . Utils/Strings/
   
