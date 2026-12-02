@@ -35,17 +35,13 @@ jobs:
         if: runner.os == 'Windows'
         run: alr settings --set dependencies.shared false
 
-      - name: Resolve Windows dependencies
-        if: runner.os == 'Windows'
-        run: alr -n update
-
       - name: Restore Windows dependency build
         if: runner.os == 'Windows'
         id: windows_dependencies
         uses: actions/cache/restore@v5
         with:
           path: alire/cache
-          key: windows-dependencies-v1-${{ runner.arch }}-${{ hashFiles('alire.toml', 'alire/alire.lock') }}
+          key: windows-dependencies-v1-${{ runner.arch }}-${{ hashFiles('alire.toml', 'scip_ada.gpr', '.github/workflows/ci.yml') }}
 
       - name: Build
         run: alr build
