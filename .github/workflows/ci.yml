@@ -55,7 +55,16 @@ jobs:
 
       - name: Run tests (Windows)
         if: runner.os == 'Windows'
-        run: alr exec -- .\bin\test_runner.exe
+        run: |
+          alr exec -- pwsh -NoProfile -NonInteractive -Command '
+            $ErrorActionPreference = "Stop"
+            & .\bin\test_runner.exe
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              Write-Error ("test_runner.exe exited with code {0} (0x{1:X8})" -f $code, ($code -band 0xffffffffL))
+              exit 1
+            }
+          '
 
       - name: Install scip CLI
         if: runner.os == 'Linux'
