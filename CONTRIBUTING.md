@@ -88,6 +88,8 @@ alr exec -- ./bin/test_runner
 
 The `-p` flag creates missing test object and executable directories on a fresh
 checkout, including on Windows.
+Windows CI caches resolved dependency builds separately from test results and
+collects a GDB backtrace if the native test process fails.
 
 ### End-to-end tests
 

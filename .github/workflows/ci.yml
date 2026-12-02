@@ -35,8 +35,27 @@ jobs:
         if: runner.os == 'Windows'
         run: alr settings --set dependencies.shared false
 
+      - name: Resolve Windows dependencies
+        if: runner.os == 'Windows'
+        run: alr -n update
+
+      - name: Restore Windows dependency build
+        if: runner.os == 'Windows'
+        id: windows_dependencies
+        uses: actions/cache/restore@v5
+        with:
+          path: alire/cache
+          key: windows-dependencies-v1-${{ runner.arch }}-${{ hashFiles('alire.toml', 'alire/alire.lock') }}
+
       - name: Build
         run: alr build
+
+      - name: Save Windows dependency build
+        if: runner.os == 'Windows' && steps.windows_dependencies.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: alire/cache
+          key: ${{ steps.windows_dependencies.outputs.cache-primary-key }}
 
       - name: Verify --help (Unix)
         if: runner.os != 'Windows'
@@ -55,6 +74,7 @@ jobs:
 
       - name: Run tests (Windows)
         if: runner.os == 'Windows'
+        id: windows_tests
         run: |
           alr exec -- pwsh -NoProfile -NonInteractive -Command '
             $ErrorActionPreference = "Stop"
@@ -65,6 +85,19 @@ jobs:
               exit 1
             }
           '
+
+      - name: Diagnose Windows native test failure
+        if: runner.os == 'Windows' && failure() && steps.windows_tests.outcome == 'failure'
+        shell: bash
+        run: |
+          if ! alr exec -- where.exe gdb.exe; then
+            alr exec -- pacman --noconfirm -S --needed gdb
+          fi
+          alr exec -- gdb --batch \
+            -ex "set pagination off" \
+            -ex run \
+            -ex "thread apply all bt 30" \
+            --args ./bin/test_runner.exe
 
       - name: Install scip CLI
         if: runner.os == 'Linux'
