@@ -86,13 +86,19 @@ jobs:
         if: runner.os == 'Windows' && failure() && steps.windows_tests.outcome == 'failure'
         shell: bash
         run: |
-          if ! alr exec -- where.exe gdb.exe; then
-            alr exec -- pacman --noconfirm -S --needed gdb
+          if ! gdb_path="$(command -v gdb)"; then
+            echo "error: host GDB is not available on the Windows runner" >&2
+            exit 1
           fi
-          alr exec -- gdb --batch \
+          "$gdb_path" --configuration
+          alr exec -- "$gdb_path" --batch \
             -ex "set pagination off" \
             -ex run \
+            -ex "info files" \
+            -ex "info sharedlibrary" \
             -ex "thread apply all bt 30" \
+            -ex "info registers" \
+            -ex 'x/12i $pc' \
             --args ./bin/test_runner.exe
 
       - name: Install scip CLI
