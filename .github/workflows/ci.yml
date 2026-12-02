@@ -47,7 +47,7 @@ jobs:
         run: .\bin\scip_ada.exe --help
 
       - name: Build tests
-        run: alr exec -- gprbuild -P tests/scip_ada_tests.gpr
+        run: alr exec -- gprbuild -p -P tests/scip_ada_tests.gpr
 
       - name: Run tests (Unix)
         if: runner.os != 'Windows'

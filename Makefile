@@ -13,7 +13,7 @@ build:
 	alr build
 
 test: build
-	alr exec -- gprbuild -P tests/scip_ada_tests.gpr
+	alr exec -- gprbuild -p -P tests/scip_ada_tests.gpr
 	alr exec -- ./bin/test_runner
 
 e2e: build
@@ -43,4 +43,4 @@ docker-test: docker-image
 		-e ALIRE_SETTINGS_DIR=$(DOCKER_ALIRE_DIR) \
 		-w /workspace \
 		$(DOCKER_IMAGE) \
-		sh -lc 'mkdir -p "$$ALIRE_SETTINGS_DIR" && alr settings --global --set toolchain.assistant false && alr -n toolchain --disable-assistant --select $(DOCKER_TOOLCHAIN) && alr build && alr exec -- gprbuild -P tests/scip_ada_tests.gpr && alr exec -- ./bin/test_runner'
+		sh -lc 'mkdir -p "$$ALIRE_SETTINGS_DIR" && alr settings --global --set toolchain.assistant false && alr -n toolchain --disable-assistant --select $(DOCKER_TOOLCHAIN) && alr build && alr exec -- gprbuild -p -P tests/scip_ada_tests.gpr && alr exec -- ./bin/test_runner'

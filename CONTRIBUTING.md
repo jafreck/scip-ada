@@ -82,9 +82,12 @@ Or manually:
 
 ```bash
 alr build
-alr exec -- gprbuild -P tests/scip_ada_tests.gpr
+alr exec -- gprbuild -p -P tests/scip_ada_tests.gpr
 alr exec -- ./bin/test_runner
 ```
+
+The `-p` flag creates missing test object and executable directories on a fresh
+checkout, including on Windows.
 
 ### End-to-end tests
 
