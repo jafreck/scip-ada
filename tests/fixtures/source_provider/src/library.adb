@@ -5,10 +5,10 @@ end Café;
 package body Café is
    function Adjust (X : Integer) return Integer is separate;
 end Café;
-package Café.Étage is
+package Café . Étage is
    function Read_Value return Integer;
 end Café.Étage;
-package body Café.Étage is
+package body Café . Étage is
    function Read_Value return Integer is (Café.Adjust (Café.Value));
 end Café.Étage;
 separate (Café)
@@ -18,6 +18,6 @@ begin
 end Adjust;
 generic
    type Item is private;
-package Café.Boîte is
+package Café . Boîte is
    Value : Item;
 end Café.Boîte;

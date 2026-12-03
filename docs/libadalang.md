@@ -66,11 +66,15 @@ root-project and inherited sources under the GPR directory; imported projects
 are resolution-only. Invalid GPRs produce diagnostics before limited literal
 source-directory recovery.
 
-The source-file provider discovers names/kinds using LAL's syntactic properties
+The source-file provider discovers names/kinds using LAL's raw AST fields
 and records each compilation unit's file and PLE root index. It handles multiple
 units per file, child/generic units and separate subunits without filename
 assumptions. Even its parse-only discovery context has an explicit empty
 provider: no default empty-GPR initialization or `gnatls` subprocess is needed.
+It never calls `P_` properties during discovery, including those named
+"syntactic": these can initialize lexical environments and prematurely resolve
+task/protected types against an incomplete map. The parse-only provider rejects
+dependency lookups; only the completed provider enables semantic resolution.
 Only supplied sources and LAL's built-in `Standard` are available in this mode;
 missing runtime/external units return diagnostic-bearing analysis units.
 Duplicate name/kind pairs warn and keep the first source-vector entry.

@@ -17,6 +17,8 @@ package Test_LAL_Analyzer is
      (T : in out SCIP_Ada.Tests.Fixture);
    procedure Test_Source_Provider_Recovery
      (T : in out SCIP_Ada.Tests.Fixture);
+   procedure Test_Source_Provider_Syntax_Only
+     (T : in out SCIP_Ada.Tests.Fixture);
    procedure Test_Advanced_Constructs
      (T : in out SCIP_Ada.Tests.Fixture);
    procedure Test_Exact_Roles

@@ -211,8 +211,9 @@ Unresolved targets are not guessed; no analyzable declarations, empty/excluded
 inputs, invalid paths and output failures return nonzero.
 
 `--source-dir` and fallback sources are decoded as UTF-8. LAL discovers unit
-names and specification/body mappings from syntax, including child, separate
-and multi-unit sources. Discovery and resolution use explicit providers:
+names and specification/body mappings from raw AST fields, including child,
+separate and multi-unit sources, without initializing lexical environments.
+Discovery and resolution use explicit providers:
 source-directory mode needs no GNAT on `PATH` and starts no compiler-discovery
 subprocess. Only supplied sources and LAL's built-in `Standard` are available;
 unsupplied runtime/external dependencies remain unresolved, not guessed.

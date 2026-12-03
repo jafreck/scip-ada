@@ -140,6 +140,10 @@ package body SCIP_Ada.Tests.Suite is
         (Caller.Create
            ("LAL Source Provider Duplicates and Recovery",
             Test_LAL_Analyzer.Test_Source_Provider_Recovery'Access));
+      Result.Add_Test
+        (Caller.Create
+           ("LAL Source Provider Syntax-Only Body Discovery",
+            Test_LAL_Analyzer.Test_Source_Provider_Syntax_Only'Access));
 
       Result.Add_Test
         (Caller.Create

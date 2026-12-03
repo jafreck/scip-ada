@@ -309,7 +309,9 @@ package body Test_LAL_Analyzer is
         .As_Name.P_Referenced_Defining_Name;
    begin
       AUnit.Assertions.Assert
-        (not Result.Is_Null, "source provider: unresolved test reference");
+        (not Result.Is_Null, "source provider: unresolved test reference at " &
+         Unit.Get_Filename & Positive'Image (Line) & ":" &
+         Positive'Image (Column));
       return Result;
    end Referenced_Name;
 
@@ -455,6 +457,131 @@ package body Test_LAL_Analyzer is
          Assert_Missing ("Duplicate", Unit_Body);
       end;
    end Test_Source_Provider_Recovery;
+
+   procedure Test_Source_Provider_Syntax_Only
+     (T : in out SCIP_Ada.Tests.Fixture)
+   is
+      pragma Unreferenced (T);
+      use Langkit_Support.Slocs;
+      use Langkit_Support.Text;
+      use Libadalang.Analysis;
+      use Libadalang.Common;
+      Dir : constant String :=
+        Ada.Directories.Full_Name (Fixtures & "source_provider/discovery");
+      Files : SCIP_Ada.Project.String_Vectors.Vector;
+
+      procedure Assert_Location
+        (Provider : Unit_Provider_Reference;
+         Name : Text_Type;
+         Kind : Analysis_Unit_Kind;
+         File : String;
+         Index : Positive)
+      is
+         Filename : Unbounded_String;
+         PLE_Root : Natural := 0;
+      begin
+         Provider.Get.Get_Unit_Location (Name, Kind, Filename, PLE_Root);
+         AUnit.Assertions.Assert
+           (SCIP_Ada.Project.Normalize_Path (To_String (Filename)) =
+              SCIP_Ada.Project.Normalize_Path (Dir & "/" & File)
+            and then PLE_Root = Index,
+            "syntax-only discovery lost a body or its PLE root");
+      end Assert_Location;
+
+      procedure Assert_Target
+        (Name : Defining_Name; Line, Column : Positive;
+         File : String := "specs.ads")
+      is
+      begin
+         AUnit.Assertions.Assert
+           (SCIP_Ada.Project.Normalize_Path (Name.Unit.Get_Filename) =
+              SCIP_Ada.Project.Normalize_Path (Dir & "/" & File)
+            and then Name.Sloc_Range.Start_Line = Line_Number (Line)
+            and then Name.Sloc_Range.Start_Column = Column_Number (Column),
+            "completed provider chose the wrong declaration");
+      end Assert_Target;
+   begin
+      Files.Append (To_Unbounded_String (Dir & "/bodies.adb"));
+      Files.Append (To_Unbounded_String (Dir & "/orphan.adb"));
+      Files.Append (To_Unbounded_String (Dir & "/forms.adb"));
+      Files.Append (To_Unbounded_String (Dir & "/subunits.adb"));
+      declare
+         Provider : constant Unit_Provider_Reference :=
+           SCIP_Ada.LAL.Source_Provider.Create (Files);
+      begin
+         --  Neither body's task/protected types can resolve from these files.
+         Assert_Location
+           (Provider, "DEFERRED", Unit_Body, "bodies.adb", 2);
+         Assert_Location
+           (Provider, "UNRESOLVED", Unit_Body, "orphan.adb", 1);
+         Assert_Location
+           (Provider, "Roots.Box", Unit_Specification, "forms.adb", 2);
+         Assert_Location
+           (Provider, "Roots.Apply", Unit_Specification, "forms.adb", 3);
+         Assert_Location
+           (Provider, "Instance", Unit_Specification, "forms.adb", 4);
+         Assert_Location
+           (Provider, "Apply", Unit_Specification, "forms.adb", 5);
+         Assert_Location
+           (Provider, "Alias", Unit_Specification, "forms.adb", 6);
+         Assert_Location
+           (Provider, "Box_Alias", Unit_Specification, "forms.adb", 7);
+         Assert_Location
+           (Provider, "Apply_Alias", Unit_Specification, "forms.adb", 8);
+         Assert_Location
+           (Provider, "Run", Unit_Specification, "forms.adb", 9);
+         Assert_Location
+           (Provider, "Run", Unit_Body, "forms.adb", 10);
+         Assert_Location
+           (Provider, "Shortcut", Unit_Body, "forms.adb", 11);
+         Assert_Location
+           (Provider, "Nothing", Unit_Body, "forms.adb", 12);
+         Assert_Location
+           (Provider, "Value", Unit_Body, "forms.adb", 13);
+         Assert_Location
+           (Provider, "Roots.Nested.Worker", Unit_Body, "subunits.adb", 1);
+         Assert_Location
+           (Provider, "Roots.Nested.Gate", Unit_Body, "subunits.adb", 2);
+         Assert_Location
+           (Provider, "Roots.Nested.Inner", Unit_Body, "subunits.adb", 3);
+      end;
+      Files.Append (To_Unbounded_String (Dir & "/specs.ads"));
+      declare
+         Provider : constant Unit_Provider_Reference :=
+           SCIP_Ada.LAL.Source_Provider.Create (Files);
+         Context : constant Analysis_Context := Create_Context
+           (Charset => "utf-8", Unit_Provider => Provider, Tab_Stop => 1);
+         Client : constant Analysis_Unit := Context.Get_From_Buffer
+           ("client.adb", Buffer =>
+              "with Deferred; procedure Client is " &
+              "W : Deferred.Worker; begin W.Start; Deferred.Gate.Open; " &
+              "end Client;");
+         Body_Unit : constant Analysis_Unit :=
+           Context.Get_From_Provider ("Deferred", Unit_Body);
+         Forms_Client : constant Analysis_Unit := Context.Get_From_Buffer
+           ("forms_client.adb", Buffer =>
+              "with Alias; with Box_Alias; procedure Forms_Client is " &
+              "package Box is new Box_Alias (Integer); " &
+              "X : Integer := Alias.Value; begin X := Box.Value; " &
+              "end Forms_Client;");
+      begin
+         Assert_Location
+           (Provider, "Deferred", Unit_Body, "bodies.adb", 2);
+         Assert_Location
+           (Provider, "Deferred", Unit_Specification, "specs.ads", 1);
+         Assert_Target
+           (Body_Unit.Root.Lookup ((5, 14)).Parent
+              .As_Defining_Name.P_Canonical_Part, 3, 13);
+         Assert_Target (Referenced_Name (Body_Unit, 10, 10), 8, 7);
+         Assert_Target (Referenced_Name (Client, 1, 49), 2, 14);
+         Assert_Target (Referenced_Name (Client, 1, 65), 3, 13);
+         Assert_Target (Referenced_Name (Client, 1, 86), 6, 17);
+         Assert_Target
+           (Referenced_Name (Forms_Client, 1, 116), 6, 4, "forms.adb");
+         Assert_Target
+           (Referenced_Name (Forms_Client, 1, 138), 6, 4, "forms.adb");
+      end;
+   end Test_Source_Provider_Syntax_Only;
 
    procedure Check_Advanced_Constructs (Source_Only : Boolean) is
       Model : constant Semantic_Model :=

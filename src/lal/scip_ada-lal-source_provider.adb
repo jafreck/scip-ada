@@ -1,7 +1,6 @@
 with Ada.Containers.Indefinite_Hashed_Maps;
 with Ada.Strings.Hash;
 with Ada.Strings.Unbounded;
-with Ada.Strings.Wide_Wide_Unbounded;
 with Ada.Text_IO;
 
 with Langkit_Support.Text;
@@ -14,7 +13,6 @@ package body SCIP_Ada.LAL.Source_Provider is
    use Langkit_Support.Text;
    use Libadalang.Analysis;
    use Libadalang.Common;
-   package WWU renames Ada.Strings.Wide_Wide_Unbounded;
 
    type Unit_Location is record
       Filename : Unbounded_String;
@@ -28,7 +26,8 @@ package body SCIP_Ada.LAL.Source_Provider is
       Equivalent_Keys => "=");
 
    type Source_Unit_Provider is new Unit_Provider_Interface with record
-      Units : Unit_Maps.Map;
+      Units        : Unit_Maps.Map;
+      Parsing_Only : Boolean := True;
    end record;
 
    overriding function Get_Unit_Filename
@@ -91,6 +90,10 @@ package body SCIP_Ada.LAL.Source_Provider is
       Position : constant Unit_Maps.Cursor :=
         Provider.Units.Find (Unit_Key (Name, Kind));
    begin
+      if Provider.Parsing_Only then
+         raise Program_Error with
+           "unit resolution during source-file discovery";
+      end if;
       Filename := Null_Unbounded_String;
       PLE_Root_Index := 1;
       if Unit_Maps.Has_Element (Position) then
@@ -150,13 +153,63 @@ package body SCIP_Ada.LAL.Source_Provider is
       Provider.Units.Clear;
    end Release;
 
+   --  Even "syntactic" P_ properties can populate lexical environments.
+   --  Discovery must only inspect raw fields and identifier tokens.
+   function Source_Name (Node : Name'Class) return Text_Type is
+   begin
+      if Node.Kind = Ada_Dotted_Name then
+         return Source_Name (Node.As_Dotted_Name.F_Prefix) & "." &
+           Node.As_Dotted_Name.F_Suffix.Text;
+      end if;
+      return Node.Text;
+   end Source_Name;
+
+   function Declaration_Name (Node : Basic_Decl'Class) return Name is
+   begin
+      case Node.Kind is
+         when Ada_Base_Package_Decl =>
+            return Node.As_Base_Package_Decl.F_Package_Name.F_Name;
+         when Ada_Package_Body =>
+            return Node.As_Package_Body.F_Package_Name.F_Name;
+         when Ada_Classic_Subp_Decl =>
+            return Node.As_Classic_Subp_Decl.F_Subp_Spec.F_Subp_Name.F_Name;
+         when Ada_Base_Subp_Body =>
+            return Node.As_Base_Subp_Body.F_Subp_Spec.F_Subp_Name.F_Name;
+         when Ada_Generic_Package_Decl =>
+            return Declaration_Name
+              (Node.As_Generic_Package_Decl.F_Package_Decl);
+         when Ada_Generic_Subp_Decl =>
+            return Declaration_Name (Node.As_Generic_Subp_Decl.F_Subp_Decl);
+         when Ada_Generic_Subp_Internal =>
+            return Node.As_Generic_Subp_Internal
+              .F_Subp_Spec.F_Subp_Name.F_Name;
+         when Ada_Generic_Package_Instantiation =>
+            return Node.As_Generic_Package_Instantiation.F_Name.F_Name;
+         when Ada_Generic_Subp_Instantiation =>
+            return Node.As_Generic_Subp_Instantiation.F_Subp_Name.F_Name;
+         when Ada_Package_Renaming_Decl =>
+            return Node.As_Package_Renaming_Decl.F_Name.F_Name;
+         when Ada_Generic_Package_Renaming_Decl =>
+            return Node.As_Generic_Package_Renaming_Decl.F_Name.F_Name;
+         when Ada_Generic_Subp_Renaming_Decl =>
+            return Node.As_Generic_Subp_Renaming_Decl.F_Name.F_Name;
+         when Ada_Task_Body =>
+            return Node.As_Task_Body.F_Name.F_Name;
+         when Ada_Protected_Body =>
+            return Node.As_Protected_Body.F_Name.F_Name;
+         when others =>
+            raise Program_Error with "unexpected unit declaration: " &
+              Ada_Node_Kind_Type'Image (Node.Kind);
+      end case;
+   end Declaration_Name;
+
    function Create
      (Source_Files : SCIP_Ada.Project.String_Vectors.Vector)
       return Unit_Provider_Reference
    is
       Provider : Source_Unit_Provider;
-      --  The reference owns an empty map copy. Discovery uses only syntax;
-      --  neither context needs the default provider.
+      --  The reference owns a parse-only empty map copy that rejects lookups.
+      --  Neither context needs the default provider.
       Discovery : constant Analysis_Context := Create_Context
         (Charset       => "utf-8",
          Unit_Provider => Create_Unit_Provider_Reference (Provider),
@@ -166,33 +219,35 @@ package body SCIP_Ada.LAL.Source_Provider is
       procedure Register
         (CU : Compilation_Unit; Filename : Unbounded_String; Index : Positive)
       is
-         Name : WWU.Unbounded_Wide_Wide_String;
+         Item : constant Ada_Node := CU.F_Body;
+         Decl : constant Basic_Decl :=
+           (if Item.Kind = Ada_Subunit then
+               Item.As_Subunit.F_Body.As_Basic_Decl
+            else Item.As_Library_Item.F_Item);
+         Full_Name : constant Text_Type :=
+           (if Item.Kind = Ada_Subunit then
+               Source_Name (Item.As_Subunit.F_Name) & "."
+            else "") &
+           Source_Name (Declaration_Name (Decl));
+         Key : constant String := Unit_Key
+           (Full_Name,
+            (if Decl.Kind in Ada_Body_Node then Unit_Body
+             else Unit_Specification));
+         Position : Unit_Maps.Cursor;
+         Inserted : Boolean;
       begin
-         for Part of CU.P_Syntactic_Fully_Qualified_Name loop
-            if WWU.Length (Name) > 0 then
-               WWU.Append (Name, '.');
-            end if;
-            WWU.Append (Name, WWU.To_Wide_Wide_String (Part));
-         end loop;
-         declare
-            Key : constant String :=
-              Unit_Key (WWU.To_Wide_Wide_String (Name), CU.P_Unit_Kind);
-            Position : Unit_Maps.Cursor;
-            Inserted : Boolean;
-         begin
-            Provider.Units.Insert
-              (Key, (Filename, Index), Position, Inserted);
-            if not Inserted then
-               Ada.Text_IO.Put_Line
-                 (Ada.Text_IO.Standard_Error,
-                  "warning: duplicate Ada unit " & Key & "; keeping " &
-                  To_String (Unit_Maps.Element (Position).Filename) &
-                  " (PLE root" &
-                  Positive'Image (Unit_Maps.Element (Position).PLE_Root) &
-                  "), ignoring " & To_String (Filename) &
-                  " (PLE root" & Positive'Image (Index) & ")");
-            end if;
-         end;
+         Provider.Units.Insert
+           (Key, (Filename, Index), Position, Inserted);
+         if not Inserted then
+            Ada.Text_IO.Put_Line
+              (Ada.Text_IO.Standard_Error,
+               "warning: duplicate Ada unit " & Key & "; keeping " &
+               To_String (Unit_Maps.Element (Position).Filename) &
+               " (PLE root" &
+               Positive'Image (Unit_Maps.Element (Position).PLE_Root) &
+               "), ignoring " & To_String (Filename) &
+               " (PLE root" & Positive'Image (Index) & ")");
+         end if;
       end Register;
    begin
       for Filename of Source_Files loop
@@ -220,6 +275,7 @@ package body SCIP_Ada.LAL.Source_Provider is
             end if;
          end;
       end loop;
+      Provider.Parsing_Only := False;
       return Create_Unit_Provider_Reference (Provider);
    end Create;
 
