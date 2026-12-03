@@ -50,12 +50,61 @@ for typ in unit.root.findall(lal.TypeDecl):
 
 ## Use in scip-ada
 
-Libadalang is used for **enrichment only** — data that `.ali` files don't provide:
+Libadalang is `scip-ada`'s **primary single-pass analysis engine** (`SCIP_Ada.LAL.Analyzer`).
+In one AST traversal per source file it extracts:
 
-1. **Type signatures** — for `SymbolInformation.signature_documentation`
-2. **Documentation comments** — leading comments before declarations
-3. **Implementation relationships** — `p_base_type()` for tagged type hierarchies
-4. **Fine-grained Kind** — distinguish `Struct` vs `Class` (tagged), `Interface`, etc.
+1. **Definitions & cross-references** — via `P_Referenced_Defining_Name`, `P_Canonical_Part`, `P_Get_Uninstantiated_Node`, and `P_Is_Write_Reference`
+2. **Type signatures** — for `SymbolInformation.signature_documentation`
+3. **Documentation comments** — leading `--` comments before declarations
+4. **Type & override relationships** — derived types, implemented interfaces, and `P_Base_Subp_Declarations`
+5. **Fine-grained symbol kinds** — `Interface`, `Class` (tagged/task/protected), `Struct` (untagged record), `Parameter`, `Field`, `TypeParameter`, etc.
+6. **Project resolution** — uses `Libadalang.Project_Provider` (with `GNATCOLL.Projects`) for `.gpr` projects, with an explicit `SCIP_Ada.LAL.Source_Provider` when GPR loading fails or when indexing via `--source-dir`
+
+Discovery also uses `GNATCOLL.Projects`, so the files indexed match evaluated
+GPR source attributes rather than a textual approximation. The local set is
+root-project and inherited sources under the GPR directory; imported projects
+are resolution-only. Invalid GPRs produce diagnostics before limited literal
+source-directory recovery.
+
+The source-file provider discovers names/kinds using LAL's raw AST fields
+and records each compilation unit's file and PLE root index. It handles multiple
+units per file, child/generic units and separate subunits without filename
+assumptions. Even its parse-only discovery context has an explicit empty
+provider: no default empty-GPR initialization or `gnatls` subprocess is needed.
+It never calls `P_` properties during discovery, including those named
+"syntactic": these can initialize lexical environments and prematurely resolve
+task/protected types against an incomplete map. The parse-only provider rejects
+dependency lookups; only the completed provider enables semantic resolution.
+Only supplied sources and LAL's built-in `Standard` are available in this mode;
+missing runtime/external units return diagnostic-bearing analysis units.
+Duplicate name/kind pairs warn and keep the first source-vector entry.
+Diagnostic-bearing and pragma-only files supply no mappings; the analyzer still
+parses input files independently for recoverable declarations and diagnostics.
+
+Reference queries disable `Imprecise_Fallback`. Expected `Property_Error`s are
+handled narrowly; unrelated exceptions reach the CLI and cause failure.
+LAL may choose a first solution for illegal ambiguous code. Competing call
+profiles are therefore retained as possible unless independent declaration/type
+evidence rules them out. Unknown syntax and failed evidence queries never count
+as incompatibility. A selected declaration must be the sole remaining profile;
+otherwise a source-located diagnostic accompanies the omission. Callable
+subreferences that rely on that unproven context are omitted too. The bounded
+evidence analysis is intentionally conservative, not a legality checker.
+Uncertainty is keyed by AST node identity, not overlapping source coordinates,
+so a first-statement failure cannot suppress later sibling calls.
+Only resolved relationship keys are emitted, never synthesized target names.
+Parse diagnostics and unresolved-name counts remain visible even with
+`--quiet`; an analysis with no project-local declarations fails.
+
+Source-directory and fallback contexts/providers both use UTF-8. GPR contexts
+honor the project's charset. `Tab_Stop => 1` makes LAL columns count Unicode
+scalars, which are emitted with `Document.position_encoding = 3` (UTF-32).
+This is separate from `Metadata.text_document_encoding`, which describes
+source bytes and is unspecified for unsupported disk encodings.
+
+Runtime symbol identity uses GNATCOLL's actual predefined source provenance,
+excluding every source in the loaded project/dependency tree. Neither
+GNAT-looking basenames nor directory spelling establishes runtime identity.
 
 ## Installation
 

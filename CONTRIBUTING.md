@@ -47,14 +47,11 @@ mv alr /usr/local/bin/
 ### Building
 
 ```bash
-git clone https://github.com/AdalineAi/scip-ada.git
+git clone https://github.com/jafreck/scip-ada.git
 cd scip-ada
 
-# Full build (with libadalang enrichment)
+# Development build
 alr build
-
-# Build without libadalang (faster, fewer dependencies)
-alr build -- -XENRICH=no
 
 # Release build
 alr build --release
@@ -66,6 +63,7 @@ alr build --release
 # From the project root
 ./bin/scip_ada --help
 ./bin/scip_ada index --project my_project.gpr
+./bin/scip_ada index --source-dir src/
 ./bin/scip_ada version
 ```
 
@@ -73,7 +71,7 @@ alr build --release
 
 ### Unit tests
 
-Unit tests use [AUnit](https://github.com/AdaCore/aunit) and cover the ALI parser, SCIP symbol construction, kind mapping, and protobuf encoding.
+Unit tests use [AUnit](https://github.com/AdaCore/aunit) and cover Libadalang analysis, project discovery, SCIP symbol construction, and SCIP protobuf emission.
 
 ```bash
 # Build and run unit tests
@@ -84,19 +82,40 @@ Or manually:
 
 ```bash
 alr build
-alr exec -- gprbuild -P tests/scip_ada_tests.gpr
-./bin/test_runner
+alr exec -- gprbuild -p -P tests/scip_ada_tests.gpr
+alr exec -- ./bin/test_runner
 ```
+
+The `-p` flag creates missing test object and executable directories on a fresh
+checkout, including on Windows.
+Windows CI caches resolved dependency builds separately from test results and
+collects a GDB backtrace if the native test process fails.
 
 ### End-to-end tests
 
-E2E tests compile Ada fixture projects, run `scip-ada` on them, and validate the output using the [SCIP CLI](https://github.com/sourcegraph/scip).
+E2E tests copy only fixture sources and GPR files into fresh directories under
+`tests/` (no object directory or ALI files), require exact document sets and key
+symbols, require clean `scip lint`, and strictly compare `scip snapshot`
+baselines. Both baseline and generated snapshots must contain exactly the
+expected nonempty files; even two empty `src/` directories fail. Tests never clean
+fixture/user snapshot directories.
+SCIP's generated blank-line separators are permitted by a snapshot-only Git
+whitespace attribute; snapshot content is still compared byte-for-byte.
+
+`make e2e` also runs `tests/regression_test.sh`: decoded-JSON assertions cover
+missing dependencies, broken/ambiguous code, evaluated GPR configuration and
+external boundaries, local integrity, exact relationships, Unicode/tab/CRLF
+positions, package identity and CLI failures. Controlled command failures test
+the actual snapshot harness's negative paths. Created directories are cleaned
+on exit. AUnit covers exact source-coordinate targets/roles, advanced Ada
+constructs and byte-identical emission under shuffled input.
 
 ```bash
 make e2e
 ```
 
 Prerequisites for E2E tests:
+- `jq` for semantic JSON assertions.
 - `scip` CLI installed from the Sourcegraph releases, for example:
 
     ```bash
@@ -108,14 +127,10 @@ Prerequisites for E2E tests:
         | tar -xzf - -C "$HOME/bin" scip
     chmod +x "$HOME/bin/scip"
     ```
-- GNAT and GPRbuild available
 
 ### Test fixtures
 
-Test fixtures are in `tests/fixtures/`. Each fixture is either:
-
-- A `.ali` file (for parser unit tests)
-- A directory containing an Ada project with source files and a `.gpr` file (for E2E tests)
+Test fixtures live in `tests/fixtures/`. Each E2E fixture is a self-contained Ada project directory with a `.gpr` file, `src/` directory, and `snapshot/` golden directory.
 
 #### Adding a new fixture
 
@@ -127,11 +142,61 @@ Test fixtures are in `tests/fixtures/`. Each fixture is either:
        └── my_feature.adb
    ```
 
-2. Ensure the project compiles: `cd tests/fixtures/my_feature && gprbuild -P my_feature.gpr`
+2. Add the fixture, exact document set and key symbol to `tests/e2e_test.sh`,
+   then deliberately generate and inspect its golden snapshot with
+   `scip snapshot`. The test harness does not create missing baselines.
 
-3. For unit test fixtures, add a `.ali` file directly to `tests/fixtures/` and write corresponding AUnit tests in `tests/src/`.
+For focused runs, use `bash tests/e2e_test.sh hello` or
+`bash tests/regression_test.sh`. CI runs both through `make e2e`.
 
-4. For E2E fixtures, add the fixture to the E2E test script (`tests/e2e_test.sh`).
+### Pinned live repositories
+
+`make e2e-repos` indexes five pinned, uncompiled repositories. For a fresh run,
+set `REPOS_CACHE_DIR` to a new directory under `tests/.repos-cache/`; existing
+caches must match the pinned commit and have no tracked changes. The harness
+never deletes a mismatched cache. `KEEP_REPO_INDICES=1` retains indices and
+decoded JSON for diagnosis.
+
+The following exact baselines were measured on fresh clones on 2026-12-02 with
+Libadalang 26.0.0, Alire's `gnat_native` 15.1.2 toolchain
+(`gnatls` reports 15.0.1 20250418 prerelease), macOS arm64, and SCIP v0.6.1.
+Definitions are definition-role occurrences, including specs and bodies—not
+unique symbol counts. All projects use evaluated wrapper GPRs so runtime
+resolution is available; PragmARC excludes `compile_all.adb`. Source-directory
+mode remains covered by the fixture/regression suites.
+
+| Repository | Pinned commit | Documents | Definitions | Occurrences |
+|---|---|---:|---:|---:|
+| ada-toml | `f51ff9730aa916f33981db4589666577e9dd05c7` | 8 | 967 | 5185 |
+| ada-traits-containers | `2adadb542a92981bc1c988add1184013a203add3` | 82 | 3923 | 17134 |
+| PragmARC | `0f279b9c99ace7d4c1b3fe4d5a3ff4b0ca233545` | 196 | 4869 | 22694 |
+| whitakers-words | `9b11477e53f4adfb17d6f6aa563669dc71e0a680` | 112 | 4807 | 38501 |
+| SPARKNaCl | `8e3cc2e6a67826cbfb1e36559238e03cb024a706` | 51 | 2593 | 13795 |
+
+These are LAL measurements, not reduced/scaled ALI thresholds. There is no
+automatic percentage tolerance: a justified source/toolchain change requires
+remeasurement and review. Symbol kind/signature assertions select exact source
+coordinates. For example, ATC's tagged `Vector`/`List`/`Map` extensions are
+Class (7), their subtype aliases are Type (54), and SPARKNaCl's SHA-256 `Hash`
+procedure is Function (17), not a same-named local object.
+
+Using AST identity for uncertain contexts restored 4 TOML, 126 ATC and 226
+Whitaker's Words read/call references previously hidden by coordinate collisions.
+Direct old/new comparisons on identical pinned sources found no removed
+occurrences or changed definition counts; every addition has a defined or
+external target. Examples include `Length` at `src/toml-generic_dump.adb:499:33`,
+`Has_Element` at `src/conts-lists-impl.ads:168:32`, and `Set_Col` at
+`src/commands/makedict_main.adb:120:16`. Only those three occurrence baselines
+increased; the other expectations and zero-tolerance policy are unchanged.
+
+The live suite checks references, relationships, duplicates and per-document
+locals against the complete decoded index. It does not use SCIP v0.6.1's
+order-dependent cross-document relationship lint pass: that
+[implementation](https://github.com/sourcegraph/scip/blob/v0.6.1/cmd/scip/lint.go)
+checks each document's relationships before registering all other documents'
+symbols and can falsely report existing targets as missing. Valid relationships
+are not removed to work around the checker. The snapshot suite still requires
+unmodified `scip lint` to be clean and a strict byte-for-byte snapshot match.
 
 ## Project Structure
 
@@ -140,23 +205,15 @@ src/
 ├── scip_ada.ads                    # Root package (version constant)
 ├── scip_ada-main.adb               # Entry point
 ├── scip_ada-cli.ads/.adb           # CLI argument parsing
-├── scip_ada-project.ads/.adb       # GPR/directory project discovery
-├── scip_ada-ali.ads                # ALI subsystem parent
-├── scip_ada-ali-types.ads/.adb     # ALI data model
-├── scip_ada-ali-parser.ads/.adb    # ALI file parser
-├── scip_ada-scip.ads               # SCIP subsystem parent
-├── scip_ada-scip-emitter.ads/.adb  # SCIP index construction
-├── scip_ada-scip-symbols.ads/.adb  # SCIP symbol string builder
-├── scip_ada-scip-mapping.ads/.adb  # ALI kind → SCIP kind mapping
-├── scip_ada-scip-protobuf.ads/.adb # Minimal protobuf encoder
+├── scip_ada-project.ads/.adb       # GPR/directory source discovery
 ├── scip_ada-lal.ads                # LAL subsystem parent
-├── lal/                            # Libadalang enrichment (real)
-│   ├── scip_ada-lal-enricher.*     # Enrichment orchestrator
-│   ├── scip_ada-lal-signatures.*   # Type signature extraction
-│   ├── scip_ada-lal-docs.*         # Documentation comment extraction
-│   ├── scip_ada-lal-kinds.*        # Fine-grained symbol kinds
-│   └── scip_ada-lal-relationships.* # Tagged type relationships
-└── lal_stubs/                      # Stub implementations (ENRICH=no)
+├── scip_ada-lal-types.ads/.adb     # Semantic model types
+├── lal/
+│   └── scip_ada-lal-analyzer.*     # Single-pass Libadalang analyzer
+├── scip_ada-scip.ads               # SCIP subsystem parent
+├── scip_ada-scip-emitter.ads/.adb  # SCIP index emitter
+├── scip_ada-scip-symbols.ads/.adb  # SCIP symbol string builder
+└── scip_ada-scip-protobuf.ads/.adb # Minimal protobuf encoder
 ```
 
 ## Code Style

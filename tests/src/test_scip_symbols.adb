@@ -1,6 +1,6 @@
 with AUnit.Assertions;
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
-with SCIP_Ada.ALI.Types;    use SCIP_Ada.ALI.Types;
+with SCIP_Ada.LAL.Types;    use SCIP_Ada.LAL.Types;
 with SCIP_Ada.SCIP.Symbols; use SCIP_Ada.SCIP.Symbols;
 
 package body Test_SCIP_Symbols is
@@ -16,325 +16,159 @@ package body Test_SCIP_Symbols is
          Name & "; expected """ & Expected & """, got """ & Got & """");
    end Check;
 
-   --  Helper: make an Entity_Def with given name and kind
-   function Make_Entity
-     (Name : String;
-      Kind : Entity_Kind) return Entity_Def
+   procedure Test_Core_Symbol_Kinds
+     (T : in out SCIP_Ada.Tests.Fixture)
    is
-      E : Entity_Def;
-   begin
-      E.Name := To_Unbounded_String (Name);
-      E.Kind := Kind;
-      return E;
-   end Make_Entity;
-
-   procedure Append_Hello_Parent
-     (Parent : in out Descriptor_Vectors.Vector) is
-   begin
-      Parent.Append
-        ((Name     => To_Unbounded_String ("Hello"),
-          Kind     => Namespace,
-          Overload => 0));
-   end Append_Hello_Parent;
-
-   procedure Append_Child_Parent
-     (Parent : in out Descriptor_Vectors.Vector) is
-   begin
-      Parent.Append
-        ((Name     => To_Unbounded_String ("Parent"),
-          Kind     => Namespace,
-          Overload => 0));
-      Parent.Append
-        ((Name     => To_Unbounded_String ("Child"),
-          Kind     => Namespace,
-          Overload => 0));
-   end Append_Child_Parent;
-
-    procedure Run_Core_Symbol_Kinds is
-         Alr_Ctx : constant Symbol_Context :=
-            Make_Context ("alr", "my_project", ".");
-         Dot_Ctx : constant Symbol_Context :=
-            Make_Context (".", "standalone", "1.0.0");
-         No_Parents : Descriptor_Vectors.Vector renames
-            Descriptor_Vectors.Empty_Vector;
-         Hello_Parent : Descriptor_Vectors.Vector;
-         Child_Parent : Descriptor_Vectors.Vector;
-    begin
-         Append_Hello_Parent (Hello_Parent);
-         Append_Child_Parent (Child_Parent);
-
-         Check
-            ("Package (top-level)",
-             To_Symbol_String (Make_Entity ("Hello", Package_Entity),
-                                        Alr_Ctx, No_Parents),
-             "scip-ada alr my_project . Hello/");
-         Check
-            ("Procedure in package",
-             To_Symbol_String (Make_Entity ("Say_Hello", Procedure_Entity),
-                                        Alr_Ctx, Hello_Parent),
-             "scip-ada alr my_project . Hello/Say_Hello().");
-         Check
-            ("Function in package",
-             To_Symbol_String (Make_Entity ("Get_Value", Function_Entity),
-                                        Alr_Ctx, Hello_Parent),
-             "scip-ada alr my_project . Hello/Get_Value().");
-         Check
-            ("Tagged record type",
-             To_Symbol_String (Make_Entity ("Greeting", Tagged_Record_Type),
-                                        Alr_Ctx, Hello_Parent),
-             "scip-ada alr my_project . Hello/Greeting#");
-         Check
-            ("Integer type",
-             To_Symbol_String (Make_Entity ("Count", Integer_Type),
-                                        Alr_Ctx, Hello_Parent),
-             "scip-ada alr my_project . Hello/Count#");
-         Check
-            ("Integer object",
-             To_Symbol_String (Make_Entity ("X", Integer_Object),
-                                        Alr_Ctx, Hello_Parent),
-             "scip-ada alr my_project . Hello/X.");
-         Check
-            ("Enumeration type",
-             To_Symbol_String (Make_Entity ("Color", Enumeration_Type),
-                                        Alr_Ctx, Hello_Parent),
-             "scip-ada alr my_project . Hello/Color#");
-         Check
-            ("Enumeration literal",
-             To_Symbol_String (Make_Entity ("Red", Enumeration_Literal),
-                                        Alr_Ctx, Hello_Parent),
-             "scip-ada alr my_project . Hello/Red.");
-         Check
-            ("Component (field)",
-             To_Symbol_String (Make_Entity ("Length", Component),
-                                        Alr_Ctx, Hello_Parent),
-             "scip-ada alr my_project . Hello/Length.");
-         Check
-            ("Named number",
-             To_Symbol_String (Make_Entity ("Max", Named_Number),
-                                        Alr_Ctx, Hello_Parent),
-             "scip-ada alr my_project . Hello/Max.");
-         Check
-            ("Exception entity",
-             To_Symbol_String (Make_Entity ("My_Error", Exception_Entity),
-                                        Alr_Ctx, Hello_Parent),
-             "scip-ada alr my_project . Hello/My_Error.");
-         Check
-            ("Access type",
-             To_Symbol_String (Make_Entity ("Ptr", Access_Type),
-                                        Alr_Ctx, Hello_Parent),
-             "scip-ada alr my_project . Hello/Ptr#");
-         Check
-            ("Generic package",
-             To_Symbol_String (Make_Entity ("Gen_Pkg", Generic_Package),
-                                        Alr_Ctx, No_Parents),
-             "scip-ada alr my_project . Gen_Pkg/");
-         Check
-            ("Generic formal type",
-             To_Symbol_String (Make_Entity ("Element", Generic_Formal_Type),
-                                        Alr_Ctx, Hello_Parent),
-             "scip-ada alr my_project . Hello/[Element]");
-         Check
-            ("Private generic formal type",
-             To_Symbol_String
-                (Make_Entity ("Item", Private_Generic_Formal_Type),
-                  Alr_Ctx, Hello_Parent),
-             "scip-ada alr my_project . Hello/[Item]");
-         Check
-            ("Child package procedure",
-             To_Symbol_String (Make_Entity ("Do_Work", Procedure_Entity),
-                                        Alr_Ctx, Child_Parent),
-             "scip-ada alr my_project . Parent/Child/Do_Work().");
-         Check
-            ("Local symbol 1",
-             To_Local_Symbol (1),
-             "local 1");
-         Check
-            ("Local symbol 42",
-             To_Local_Symbol (42),
-             "local 42");
-         Check
-            ("Standalone GPR package",
-             To_Symbol_String (Make_Entity ("Utils", Package_Entity),
-                                        Dot_Ctx, No_Parents),
-             "scip-ada . standalone 1.0.0 Utils/");
-    end Run_Core_Symbol_Kinds;
-
-   procedure Run_Additional_Entity_Kinds is
+      pragma Unreferenced (T);
       Alr_Ctx : constant Symbol_Context :=
-        Make_Context ("alr", "my_project", ".");
-      Hello_Parent : Descriptor_Vectors.Vector;
+        Make_Context ("alire", "my_project", ".");
+      Dot_Ctx : constant Symbol_Context :=
+        Make_Context (".", "standalone", "1.0.0");
    begin
-      Append_Hello_Parent (Hello_Parent);
+      Check
+        ("Package (top-level)",
+         To_Symbol_String ("Hello", Namespace, Alr_Ctx),
+         "scip-ada alire my_project . Hello/");
+      Check
+        ("Procedure in package",
+         To_Symbol_String ("Hello.Say_Hello", Function_Kind, Alr_Ctx),
+         "scip-ada alire my_project . Hello/Say_Hello().");
+      Check
+        ("Method in package",
+         To_Symbol_String ("Hello.Start", Method, Alr_Ctx),
+         "scip-ada alire my_project . Hello/Start().");
+      Check
+        ("Class type",
+         To_Symbol_String ("Hello.Greeting", Class, Alr_Ctx),
+         "scip-ada alire my_project . Hello/Greeting#");
+      Check
+        ("Interface type",
+         To_Symbol_String ("Hello.Drawable", Interface_Kind, Alr_Ctx),
+         "scip-ada alire my_project . Hello/Drawable#");
+      Check
+        ("Struct type",
+         To_Symbol_String ("Hello.Point", Struct, Alr_Ctx),
+         "scip-ada alire my_project . Hello/Point#");
+      Check
+        ("Enum type",
+         To_Symbol_String ("Hello.Color", Enum, Alr_Ctx),
+         "scip-ada alire my_project . Hello/Color#");
+      Check
+        ("Enum literal",
+         To_Symbol_String ("Hello.Red", EnumMember, Alr_Ctx),
+         "scip-ada alire my_project . Hello/Red.");
+      Check
+        ("Variable",
+         To_Symbol_String ("Hello.X", Variable, Alr_Ctx),
+         "scip-ada alire my_project . Hello/X.");
+      Check
+        ("Constant",
+         To_Symbol_String ("Hello.Max", Constant_Kind, Alr_Ctx),
+         "scip-ada alire my_project . Hello/Max.");
+      Check
+        ("Field",
+         To_Symbol_String ("Hello.Length", Field, Alr_Ctx),
+         "scip-ada alire my_project . Hello/Length.");
+      Check
+        ("Generic formal type",
+         To_Symbol_String ("Hello.Element", TypeParameter, Alr_Ctx),
+         "scip-ada alire my_project . Hello/[Element]");
+      Check
+        ("Parameter",
+         To_Symbol_String ("Hello.Value", Parameter_Kind, Alr_Ctx),
+         "scip-ada alire my_project . Hello/(Value)");
+      Check
+        ("Child package procedure",
+         To_Symbol_String ("Parent.Child.Do_Work", Function_Kind, Alr_Ctx),
+         "scip-ada alire my_project . Parent/Child/Do_Work().");
+      Check
+        ("Local symbol 1",
+         To_Local_Symbol (1),
+         "local 1");
+      Check
+        ("Local symbol 42",
+         To_Local_Symbol (42),
+         "local 42");
+      Check
+        ("Standalone GPR package",
+         To_Symbol_String ("Utils", Namespace, Dot_Ctx),
+         "scip-ada . standalone 1.0.0 Utils/");
+   end Test_Core_Symbol_Kinds;
 
+   procedure Test_Typed_Segments
+     (T : in out SCIP_Ada.Tests.Fixture)
+   is
+      pragma Unreferenced (T);
+      Ctx  : constant Symbol_Context := Make_Context (".", "shapes", ".");
+      Segs : Segment_Vectors.Vector;
+   begin
+      --  Record component: Shapes/Shape#X.
+      Segs.Append
+        ((Name => To_Unbounded_String ("Shapes"),
+          Kind => Namespace_Segment, Overload => 0));
+      Segs.Append
+        ((Name => To_Unbounded_String ("Shape"),
+          Kind => Type_Segment, Overload => 0));
+      Segs.Append
+        ((Name => To_Unbounded_String ("X"),
+          Kind => Term_Segment, Overload => 0));
       Check
-        ("Subtype entity",
-         To_Symbol_String (Make_Entity ("My_Sub", Subtype_Entity),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/My_Sub#");
-      Check
-        ("Task type",
-         To_Symbol_String (Make_Entity ("Worker", Task_Type),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Worker#");
-      Check
-        ("Task object",
-         To_Symbol_String (Make_Entity ("My_Worker", Task_Object),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/My_Worker.");
-      Check
-        ("Entry entity",
-         To_Symbol_String (Make_Entity ("Start", Entry_Entity),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Start().");
-      Check
-        ("Generic procedure",
-         To_Symbol_String (Make_Entity ("Gen_Proc", Generic_Procedure),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Gen_Proc().");
-      Check
-        ("Generic function",
-         To_Symbol_String (Make_Entity ("Gen_Func", Generic_Function),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Gen_Func().");
-      Check
-        ("Abstract procedure",
-         To_Symbol_String (Make_Entity ("Do_It", Abstract_Procedure),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Do_It().");
-      Check
-        ("Abstract function",
-         To_Symbol_String (Make_Entity ("Get_It", Abstract_Function),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Get_It().");
-      Check
-        ("Protected object",
-         To_Symbol_String (Make_Entity ("Mutex", Protected_Object),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Mutex.");
-      Check
-        ("String object",
-         To_Symbol_String (Make_Entity ("Msg", String_Object),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Msg.");
-      Check
-        ("Array type",
-         To_Symbol_String (Make_Entity ("Table", Array_Type),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Table#");
-      Check
-        ("Array object",
-         To_Symbol_String (Make_Entity ("Data", Array_Object),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Data.");
-      Check
-        ("Boolean type",
-         To_Symbol_String (Make_Entity ("Flag_Type", Boolean_Type),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Flag_Type#");
-      Check
-        ("Float type",
-         To_Symbol_String (Make_Entity ("Real", Float_Type),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Real#");
-      Check
-        ("Float object",
-         To_Symbol_String (Make_Entity ("Temp", Float_Object),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Temp.");
-      Check
-        ("Procedure instantiation",
-         To_Symbol_String
-           (Make_Entity ("My_Swap", Procedure_Instantiation),
-            Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/My_Swap().");
-      Check
-        ("Function instantiation",
-         To_Symbol_String
-           (Make_Entity ("My_Max", Function_Instantiation),
-            Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/My_Max().");
-      Check
-        ("Generic package instantiation",
-         To_Symbol_String
-           (Make_Entity ("Int_Lists", Generic_Package_Instantiation),
-            Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Int_Lists/");
-      Check
-        ("Formal procedure",
-         To_Symbol_String (Make_Entity ("Action", Formal_Procedure),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Action().");
-      Check
-        ("Formal function",
-         To_Symbol_String (Make_Entity ("Predicate", Formal_Function),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Predicate().");
-      Check
-        ("Label",
-         To_Symbol_String (Make_Entity ("My_Label", Label),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/My_Label.");
-      Check
-        ("Block label",
-         To_Symbol_String (Make_Entity ("Blk", Block_Label),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Blk.");
-   end Run_Additional_Entity_Kinds;
+        ("Record component typed segments",
+         To_Symbol_String (Segs, Ctx),
+         "scip-ada . shapes . Shapes/Shape#X.");
 
-   procedure Run_Descriptor_Helpers is
+      --  Overloaded subprogram parameter: Shapes/Area(+1).(S)
+      Segs.Clear;
+      Segs.Append
+        ((Name => To_Unbounded_String ("Shapes"),
+          Kind => Namespace_Segment, Overload => 0));
+      Segs.Append
+        ((Name => To_Unbounded_String ("Area"),
+          Kind => Method_Segment, Overload => 1));
+      Segs.Append
+        ((Name => To_Unbounded_String ("S"),
+          Kind => Parameter_Segment, Overload => 0));
+      Check
+        ("Overloaded subprogram parameter",
+         To_Symbol_String (Segs, Ctx),
+         "scip-ada . shapes . Shapes/Area(+1).(S)");
+   end Test_Typed_Segments;
+
+   procedure Test_Descriptor_Helpers
+     (T : in out SCIP_Ada.Tests.Fixture)
+   is
+      pragma Unreferenced (T);
       Alr_Ctx : constant Symbol_Context :=
-        Make_Context ("alr", "my_project", ".");
-      Hello_Parent : Descriptor_Vectors.Vector;
+        Make_Context ("alire", "my_project", ".");
    begin
-      Append_Hello_Parent (Hello_Parent);
-
-      declare
-         D : constant Descriptor :=
-           (Name     => To_Unbounded_String ("Put"),
-            Kind     => Method,
-            Overload => 3);
-      begin
-         Check
-           ("Method descriptor with overload",
-            Format_Descriptor (D),
-            "Put(+3).");
-      end;
-
-      declare
-         D : constant Descriptor :=
-           (Name     => To_Unbounded_String ("Item"),
-            Kind     => Parameter,
-            Overload => 0);
-      begin
-         Check
-           ("Parameter descriptor",
-            Format_Descriptor (D),
-            "(Item)");
-      end;
-
-      declare
-         D : constant Descriptor :=
-           (Name     => To_Unbounded_String ("Info"),
-            Kind     => Meta,
-            Overload => 0);
-      begin
-         Check
-           ("Meta descriptor",
-            Format_Descriptor (D),
-            "Info:");
-      end;
-
-      declare
-         D : constant Descriptor :=
-           (Name     => To_Unbounded_String ("Expand"),
-            Kind     => Macro,
-            Overload => 0);
-      begin
-         Check
-           ("Macro descriptor",
-            Format_Descriptor (D),
-            "Expand!");
-      end;
+      Check
+        ("Method descriptor with overload",
+         Format_Descriptor
+           ((Name     => To_Unbounded_String ("Put"),
+             Kind     => Method,
+             Overload => 3)),
+         "Put(+3).");
+      Check
+        ("Parameter descriptor",
+         Format_Descriptor
+           ((Name     => To_Unbounded_String ("Item"),
+             Kind     => Parameter,
+             Overload => 0)),
+         "(Item)");
+      Check
+        ("Meta descriptor",
+         Format_Descriptor
+           ((Name     => To_Unbounded_String ("Info"),
+             Kind     => Meta,
+             Overload => 0)),
+         "Info:");
+      Check
+        ("Macro descriptor",
+         Format_Descriptor
+           ((Name     => To_Unbounded_String ("Expand"),
+             Kind     => Macro,
+             Overload => 0)),
+         "Expand!");
 
       declare
          Chain : Descriptor_Vectors.Vector;
@@ -350,119 +184,47 @@ package body Test_SCIP_Symbols is
          Check
            ("Build_Symbol manual chain",
             Build_Symbol (Alr_Ctx, Chain),
-            "scip-ada alr my_project . Pkg/My_Type#");
-      end;
-
-      declare
-         E  : constant Entity_Def := Make_Entity ("Foo", Procedure_Entity);
-         S1 : constant String := To_Symbol_String (E, Alr_Ctx, Hello_Parent);
-         S2 : constant String := To_Symbol_String (E, Alr_Ctx, Hello_Parent);
-      begin
-         Check
-           ("Determinism (same entity -> same symbol)",
-            S1, S2);
+            "scip-ada alire my_project . Pkg/My_Type#");
       end;
 
       Check
-        ("Make_Symbol backward-compat",
+        ("Make_Symbol convenience helper",
          Make_Symbol ("test_pkg", "Greet"),
          "scip-ada . test_pkg . Greet/");
-   end Run_Descriptor_Helpers;
-
-   procedure Run_Remaining_Type_And_Object_Kinds is
-      Alr_Ctx : constant Symbol_Context :=
-        Make_Context ("alr", "my_project", ".");
-      Hello_Parent : Descriptor_Vectors.Vector;
-   begin
-      Append_Hello_Parent (Hello_Parent);
-
-      Check
-        ("Modular integer type",
-         To_Symbol_String
-           (Make_Entity ("Byte", Modular_Integer_Type),
-            Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Byte#");
-      Check
-        ("Decimal fixed type",
-         To_Symbol_String
-           (Make_Entity ("Money", Decimal_Fixed_Type),
-            Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Money#");
-      Check
-        ("Ordinary fixed type",
-         To_Symbol_String
-           (Make_Entity ("Angle", Ordinary_Fixed_Type),
-            Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Angle#");
-      Check
-        ("Class wide subtype",
-         To_Symbol_String
-           (Make_Entity ("CW", Class_Wide_Subtype),
-            Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/CW#");
-      Check
-        ("Class wide type",
-         To_Symbol_String
-           (Make_Entity ("Base_CW", Class_Wide_Type),
-            Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Base_CW#");
-      Check
-        ("Entry body",
-         To_Symbol_String (Make_Entity ("Guard", Entry_Body),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Guard().");
-      Check
-        ("Access object",
-         To_Symbol_String (Make_Entity ("Ref", Access_Object),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Ref.");
-      Check
-        ("Record type (untagged)",
-         To_Symbol_String (Make_Entity ("Rec", Record_Type),
-                           Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/Rec#");
-   end Run_Remaining_Type_And_Object_Kinds;
-
-   procedure Test_Core_Symbol_Kinds
-     (T : in out SCIP_Ada.Tests.Fixture)
-   is
-      pragma Unreferenced (T);
-   begin
-      Run_Core_Symbol_Kinds;
-   end Test_Core_Symbol_Kinds;
-
-   procedure Test_Additional_Entity_Kinds
-     (T : in out SCIP_Ada.Tests.Fixture)
-   is
-      pragma Unreferenced (T);
-   begin
-      Run_Additional_Entity_Kinds;
-   end Test_Additional_Entity_Kinds;
-
-   procedure Test_Descriptor_Helpers
-     (T : in out SCIP_Ada.Tests.Fixture)
-   is
-      pragma Unreferenced (T);
-   begin
-      Run_Descriptor_Helpers;
    end Test_Descriptor_Helpers;
 
-   procedure Test_Remaining_Type_And_Object_Kinds
+   procedure Test_Kind_Values
      (T : in out SCIP_Ada.Tests.Fixture)
    is
       pragma Unreferenced (T);
    begin
-      Run_Remaining_Type_And_Object_Kinds;
-   end Test_Remaining_Type_And_Object_Kinds;
+      AUnit.Assertions.Assert (Kind_Value (Unspecified) = 0, "Unspecified=0");
+      AUnit.Assertions.Assert (Kind_Value (Class) = 7, "Class=7");
+      AUnit.Assertions.Assert (Kind_Value (Constant_Kind) = 8, "Constant=8");
+      AUnit.Assertions.Assert (Kind_Value (Enum) = 11, "Enum=11");
+      AUnit.Assertions.Assert (Kind_Value (EnumMember) = 12, "EnumMember=12");
+      AUnit.Assertions.Assert (Kind_Value (Field) = 15, "Field=15");
+      AUnit.Assertions.Assert (Kind_Value (Function_Kind) = 17, "Function=17");
+      AUnit.Assertions.Assert
+        (Kind_Value (Interface_Kind) = 21, "Interface=21");
+      AUnit.Assertions.Assert (Kind_Value (Method) = 26, "Method=26");
+      AUnit.Assertions.Assert (Kind_Value (Namespace) = 30, "Namespace=30");
+      AUnit.Assertions.Assert
+        (Kind_Value (Parameter_Kind) = 37, "Parameter=37");
+      AUnit.Assertions.Assert (Kind_Value (Struct) = 49, "Struct=49");
+      AUnit.Assertions.Assert (Kind_Value (Type_Kind) = 54, "Type=54");
+      AUnit.Assertions.Assert
+        (Kind_Value (TypeParameter) = 58, "TypeParameter=58");
+      AUnit.Assertions.Assert (Kind_Value (Variable) = 61, "Variable=61");
+   end Test_Kind_Values;
 
-   procedure Run_Name_Escaping is
+   procedure Test_Name_Escaping
+     (T : in out SCIP_Ada.Tests.Fixture)
+   is
+      pragma Unreferenced (T);
       Alr_Ctx : constant Symbol_Context :=
-        Make_Context ("alr", "my_project", ".");
-      Hello_Parent : Descriptor_Vectors.Vector;
+        Make_Context ("alire", "my_project", ".");
    begin
-      Append_Hello_Parent (Hello_Parent);
-
-      --  Plain name: no escaping needed
       Check
         ("Plain name no escaping",
          Format_Descriptor
@@ -470,8 +232,6 @@ package body Test_SCIP_Symbols is
              Kind     => Term,
              Overload => 0)),
          "Hello.");
-
-      --  Name with space: backtick-wrapped
       Check
         ("Name with space",
          Format_Descriptor
@@ -479,8 +239,6 @@ package body Test_SCIP_Symbols is
              Kind     => Term,
              Overload => 0)),
          "`My Name`.");
-
-      --  Name with backtick: backtick-wrapped, internal backtick doubled
       Check
         ("Name with backtick",
          Format_Descriptor
@@ -488,8 +246,6 @@ package body Test_SCIP_Symbols is
              Kind     => Term,
              Overload => 0)),
          "`has``tick`.");
-
-      --  Operator symbol "+": contains quotes, needs backtick wrapping
       Check
         ("Operator + descriptor",
          Format_Descriptor
@@ -497,22 +253,10 @@ package body Test_SCIP_Symbols is
              Kind     => Method,
              Overload => 0)),
          "`""+""`().");
-
-      --  Operator in full symbol string
       Check
-        ("Operator + full symbol",
-         To_Symbol_String
-           (Make_Entity ("""=""", Function_Entity),
-            Alr_Ctx, Hello_Parent),
-         "scip-ada alr my_project . Hello/`""=""`().");
-   end Run_Name_Escaping;
-
-   procedure Test_Name_Escaping
-     (T : in out SCIP_Ada.Tests.Fixture)
-   is
-      pragma Unreferenced (T);
-   begin
-      Run_Name_Escaping;
+        ("Operator = full symbol",
+         To_Symbol_String ("Hello." & """=""", Function_Kind, Alr_Ctx),
+         "scip-ada alire my_project . Hello/`""=""`().");
    end Test_Name_Escaping;
 
 end Test_SCIP_Symbols;

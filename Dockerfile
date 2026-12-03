@@ -3,7 +3,7 @@
 FROM ubuntu:24.04
 
 ARG DEBIAN_FRONTEND=noninteractive
-ARG ALR_VERSION=2.1.0
+ARG ALR_VERSION=2.1.1
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \

@@ -24,19 +24,34 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Alire
-        uses: alire-project/setup-alire@v4
+        uses: alire-project/setup-alire@v6.0.0
         with:
-          version: 2.1.0
+          version: 2.1.1
 
       - name: Use private dependencies on Windows
         if: runner.os == 'Windows'
         run: alr settings --set dependencies.shared false
 
+      - name: Restore Windows dependency build
+        if: runner.os == 'Windows'
+        id: windows_dependencies
+        uses: actions/cache/restore@v5
+        with:
+          path: alire/cache
+          key: windows-dependencies-v1-${{ runner.arch }}-${{ hashFiles('alire.toml', 'scip_ada.gpr', '.github/workflows/ci.yml') }}
+
       - name: Build
         run: alr build
+
+      - name: Save Windows dependency build
+        if: runner.os == 'Windows' && steps.windows_dependencies.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: alire/cache
+          key: ${{ steps.windows_dependencies.outputs.cache-primary-key }}
 
       - name: Verify --help (Unix)
         if: runner.os != 'Windows'
@@ -47,15 +62,49 @@ jobs:
         run: .\bin\scip_ada.exe --help
 
       - name: Build tests
-        run: alr exec -- gprbuild -P tests/scip_ada_tests.gpr
+        run: alr exec -- gprbuild -p -P tests/scip_ada_tests.gpr
 
       - name: Run tests (Unix)
         if: runner.os != 'Windows'
-        run: ./bin/test_runner
+        run: alr exec -- ./bin/test_runner
 
       - name: Run tests (Windows)
         if: runner.os == 'Windows'
-        run: .\bin\test_runner.exe
+        id: windows_tests
+        run: |
+          alr exec -- pwsh -NoProfile -NonInteractive -Command '
+            $ErrorActionPreference = "Stop"
+            & .\bin\test_runner.exe
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              Write-Error ("test_runner.exe exited with code {0} (0x{1:X8})" -f $code, ($code -band 0xffffffffL))
+              exit 1
+            }
+          '
+
+      - name: Verify source-directory indexing (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $index = Join-Path $env:RUNNER_TEMP "source-only.scip"
+          alr exec -- .\bin\scip_ada.exe index --source-dir tests/fixtures/multi_unit/src --output $index --quiet
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $text = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($index))
+          if (-not $text.Contains("multi_main.adb") -or -not $text.Contains("Utils/Add().")) {
+            throw "Source-directory index is missing the expected document or cross-file symbol"
+          }
+
+      - name: Diagnose Windows native test failure
+        if: runner.os == 'Windows' && failure() && steps.windows_tests.outcome == 'failure'
+        shell: bash
+        run: |
+          if ! gdb_path="$(command -v gdb)"; then
+            echo "error: host GDB is not available on the Windows runner" >&2
+            exit 1
+          fi
+          "$gdb_path" --configuration
+          # A command file avoids Windows argument splitting in alr exec.
+          alr exec -- "$gdb_path" --batch -x tests/windows-ci.gdb \
+            --args ./bin/test_runner.exe
 
       - name: Install scip CLI
         if: runner.os == 'Linux'
@@ -66,8 +115,8 @@ jobs:
             | tar xz -C "$HOME/bin"
           chmod +x "$HOME/bin/scip"
 
-      - name: Run E2E snapshot tests
+      - name: Run E2E snapshots and hardening regressions
         if: runner.os == 'Linux'
         run: |
           export PATH="$HOME/bin:$PATH"
-          bash tests/e2e_test.sh
+          make e2e

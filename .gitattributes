@@ -1,0 +1,2 @@
+# scip snapshot prefixes blank source lines with two spaces, including at EOF.
+tests/fixtures/*/snapshot/** whitespace=-blank-at-eol,-blank-at-eof

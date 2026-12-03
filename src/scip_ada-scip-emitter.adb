@@ -1,193 +1,79 @@
+with Ada.Containers.Indefinite_Hashed_Maps;
+with Ada.Containers.Vectors;
 with Ada.Streams.Stream_IO;
 with Ada.Strings.Fixed;
-with Ada.Directories;
-with Ada.Containers.Vectors;
+with Ada.Strings.Hash;
+with Ada.Strings.Unbounded;
 with SCIP_Ada.SCIP.Protobuf;
-with SCIP_Ada.SCIP.Mapping;
 
 package body SCIP_Ada.SCIP.Emitter is
 
-   use SCIP_Ada.ALI.Types;
-   use SCIP_Ada.SCIP.Protobuf;
    use Ada.Strings.Unbounded;
+   use SCIP_Ada.LAL.Types;
+   use SCIP_Ada.SCIP.Protobuf;
+
+   package String_Maps is new Ada.Containers.Indefinite_Hashed_Maps
+     (Key_Type        => String,
+      Element_Type    => String,
+      Hash            => Ada.Strings.Hash,
+      Equivalent_Keys => "=");
+
+   package Bool_Maps is new Ada.Containers.Indefinite_Hashed_Maps
+     (Key_Type        => String,
+      Element_Type    => Boolean,
+      Hash            => Ada.Strings.Hash,
+      Equivalent_Keys => "=");
+
+   package Index_Vectors is new Ada.Containers.Vectors
+     (Index_Type   => Positive,
+      Element_Type => Positive);
+
+   package Occ_List_Maps is new Ada.Containers.Indefinite_Hashed_Maps
+     (Key_Type        => String,
+      Element_Type    => Index_Vectors.Vector,
+      Hash            => Ada.Strings.Hash,
+      Equivalent_Keys => "=",
+      "="             => Index_Vectors."=");
 
    ---------------------------------------------------------------------------
-   --  Enrichment_Map operations
+   --  URI normalization for Metadata.project_root
    ---------------------------------------------------------------------------
 
-   function Make_Key (File_Path : String; Line : Positive) return String is
-      Line_Img : constant String :=
-        Ada.Strings.Fixed.Trim (Positive'Image (Line),
-                                Ada.Strings.Left);
+   function To_Project_Root_URI (Root : String) return String is
+      Hex : constant String := "0123456789ABCDEF";
+      Encoded : Unbounded_String;
    begin
-      return File_Path & ":" & Line_Img;
-   end Make_Key;
-
-   function Empty_Enrichment return Enrichment_Map is
-   begin
-      return
-        (Signatures             => Signature_Maps.Empty_Map,
-         Doc_Comments            => Signature_Maps.Empty_Map,
-         Relationships           =>
-           Relationship_Entry_Vectors.Empty_Vector,
-         Kind_Overrides          =>
-           Kind_Override_Maps.Empty_Map,
-         Display_Name_Overrides  =>
-           Signature_Maps.Empty_Map,
-         Pkg_Context            =>
-           Symbols.Make_Context (".", ".", "."));
-   end Empty_Enrichment;
-
-   procedure Add_Signature
-     (Map       : in out Enrichment_Map;
-      File_Path : String;
-      Line      : Positive;
-      Sig       : String)
-   is
-      Key : constant String := Make_Key (File_Path, Line);
-   begin
-      if not Map.Signatures.Contains (Key) then
-         Map.Signatures.Insert (Key, Sig);
+      if Root'Length = 0 then
+         return "";
       end if;
-   end Add_Signature;
-
-   function Lookup_Signature
-     (Map       : Enrichment_Map;
-      File_Path : String;
-      Line      : Positive) return String
-   is
-      Key : constant String := Make_Key (File_Path, Line);
-      use Signature_Maps;
-      C : constant Cursor := Map.Signatures.Find (Key);
-   begin
-      if C /= No_Element then
-         return Element (C);
+      if Root'Length >= 7
+        and then Root (Root'First .. Root'First + 6) = "file://"
+      then
+         return Root;
       end if;
-      return "";
-   end Lookup_Signature;
-
-   procedure Add_Doc_Comment
-     (Map       : in out Enrichment_Map;
-      File_Path : String;
-      Line      : Positive;
-      Comment   : String)
-   is
-      Key : constant String := Make_Key (File_Path, Line);
-   begin
-      if not Map.Doc_Comments.Contains (Key) then
-         Map.Doc_Comments.Insert (Key, Comment);
-      end if;
-   end Add_Doc_Comment;
-
-   function Lookup_Doc_Comment
-     (Map       : Enrichment_Map;
-      File_Path : String;
-      Line      : Positive) return String
-   is
-      Key : constant String := Make_Key (File_Path, Line);
-      use Signature_Maps;
-      C : constant Cursor := Map.Doc_Comments.Find (Key);
-   begin
-      if C /= No_Element then
-         return Element (C);
-      end if;
-      return "";
-   end Lookup_Doc_Comment;
-
-   procedure Add_Relationship
-     (Map                : in out Enrichment_Map;
-      File_Path          : String;
-      Line               : Positive;
-      Entity_Name        : String;
-      Target_Symbol      : String;
-      Is_Implementation  : Boolean;
-      Is_Type_Definition : Boolean)
-   is
-      FP : constant Unbounded_String :=
-        To_Unbounded_String (File_Path);
-      EN : constant Unbounded_String :=
-        To_Unbounded_String (Entity_Name);
-      TS : constant Unbounded_String :=
-        To_Unbounded_String (Target_Symbol);
-   begin
-      --  Check for duplicates before appending
-      for Existing of Map.Relationships loop
-         if Existing.File_Path = FP
-           and then Existing.Line = Line
-           and then Existing.Entity_Name = EN
-           and then Existing.Target_Symbol = TS
+      for C of Root loop
+         if C in 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9'
+           or else C in '-' | '_' | '.' | '~' | '/' | ':'
          then
-            return;  --  already recorded
+            Append (Encoded, C);
+         else
+            Append (Encoded, '%');
+            Append (Encoded, Hex (Character'Pos (C) / 16 + 1));
+            Append (Encoded, Hex (Character'Pos (C) mod 16 + 1));
          end if;
       end loop;
-      Map.Relationships.Append
-        (SCIP_Relationship_Entry'
-           (File_Path          => FP,
-            Line               => Line,
-            Entity_Name        => EN,
-            Target_Symbol      => TS,
-            Is_Implementation  => Is_Implementation,
-            Is_Type_Definition => Is_Type_Definition));
-   end Add_Relationship;
-
-   procedure Add_Kind_Override
-     (Map       : in out Enrichment_Map;
-      File_Path : String;
-      Line      : Positive;
-      Kind      : Natural)
-   is
-      Key : constant String := Make_Key (File_Path, Line);
-   begin
-      if not Map.Kind_Overrides.Contains (Key) then
-         Map.Kind_Overrides.Insert (Key, Kind);
+      if Root (Root'First) = '/' then
+         return "file://" & To_String (Encoded);
       end if;
-   end Add_Kind_Override;
-
-   function Lookup_Kind_Override
-     (Map       : Enrichment_Map;
-      File_Path : String;
-      Line      : Positive) return Integer
-   is
-      Key : constant String := Make_Key (File_Path, Line);
-      use Kind_Override_Maps;
-      C : constant Cursor := Map.Kind_Overrides.Find (Key);
-   begin
-      if C /= No_Element then
-         return Integer (Element (C));
+      --  Windows drive path (e.g. C:/...)
+      if Root'Length >= 3 and then Root (Root'First + 1) = ':' then
+         return "file:///" & To_String (Encoded);
       end if;
-      return -1;
-   end Lookup_Kind_Override;
-
-   procedure Add_Display_Name_Override
-     (Map          : in out Enrichment_Map;
-      File_Path    : String;
-      Line         : Positive;
-      Display_Name : String)
-   is
-      Key : constant String := Make_Key (File_Path, Line);
-   begin
-      if not Map.Display_Name_Overrides.Contains (Key) then
-         Map.Display_Name_Overrides.Insert (Key, Display_Name);
-      end if;
-   end Add_Display_Name_Override;
-
-   function Lookup_Display_Name_Override
-     (Map       : Enrichment_Map;
-      File_Path : String;
-      Line      : Positive) return String
-   is
-      Key : constant String := Make_Key (File_Path, Line);
-      use Signature_Maps;
-      C : constant Cursor := Map.Display_Name_Overrides.Find (Key);
-   begin
-      if C /= No_Element then
-         return Element (C);
-      end if;
-      return "";
-   end Lookup_Display_Name_Override;
+      return Root;
+   end To_Project_Root_URI;
 
    ---------------------------------------------------------------------------
-   --  Helpers for encoding SCIP protobuf messages
+   --  Low-level SCIP protobuf message encoders
    ---------------------------------------------------------------------------
 
    function Encode_Tool_Info return Byte_Buffer is
@@ -198,13 +84,19 @@ package body SCIP_Ada.SCIP.Emitter is
       return TI;
    end Encode_Tool_Info;
 
-   function Encode_Metadata (Root : String) return Byte_Buffer is
+   function Encode_Metadata
+     (Root : String; Text_Encoding : Natural) return Byte_Buffer
+   is
       Meta : Byte_Buffer;
       TI   : constant Byte_Buffer := Encode_Tool_Info;
    begin
       Encode_Submessage_Field (Meta, Metadata_Tool_Info_Field, TI);
-      Encode_String_Field (Meta, Metadata_Project_Root_Field, Root);
-      Encode_Varint_Field (Meta, Metadata_Text_Encoding_Field, 1);  --  UTF8
+      Encode_String_Field
+        (Meta, Metadata_Project_Root_Field, To_Project_Root_URI (Root));
+      if Text_Encoding /= 0 then
+         Encode_Varint_Field
+           (Meta, Metadata_Text_Encoding_Field, Text_Encoding);
+      end if;
       return Meta;
    end Encode_Metadata;
 
@@ -216,7 +108,6 @@ package body SCIP_Ada.SCIP.Emitter is
       Role     : Natural) return Byte_Buffer
    is
       Occ : Byte_Buffer;
-      --  Convert ALI 1-indexed to SCIP 0-indexed
       Rng : constant Integer_Array (1 .. 3) :=
         (Line_1 - 1, Col_1 - 1, Col_1 - 1 + Name_Len);
    begin
@@ -240,27 +131,48 @@ package body SCIP_Ada.SCIP.Emitter is
       return Doc;
    end Encode_Signature_Documentation;
 
+   type Encoded_Rel is record
+      Target_Symbol      : Unbounded_String;
+      Is_Implementation  : Boolean;
+      Is_Type_Definition : Boolean;
+   end record;
+
+   package Encoded_Rel_Vectors is new Ada.Containers.Vectors
+     (Index_Type   => Positive,
+      Element_Type => Encoded_Rel);
+
+   function "<" (L, R : Encoded_Rel) return Boolean is
+   begin
+      if L.Target_Symbol /= R.Target_Symbol then
+         return L.Target_Symbol < R.Target_Symbol;
+      end if;
+      if L.Is_Implementation /= R.Is_Implementation then
+         return L.Is_Implementation < R.Is_Implementation;
+      end if;
+      return L.Is_Type_Definition < R.Is_Type_Definition;
+   end "<";
+
+   package Rel_Sort is new Encoded_Rel_Vectors.Generic_Sorting ("<");
+
    function Encode_Symbol_Info
-     (Symbol_Str    : String;
-      Kind          : Mapping.SCIP_Symbol_Kind;
-      Display_Name  : String;
-      Signature     : String := "";
-      Doc_Comment   : String := "";
-      Kind_Override : Integer := -1;
-      Display_Name_Override : String := "") return Byte_Buffer
+     (Symbol_Str : String;
+      Ent        : Entity_Info;
+      Rels       : Encoded_Rel_Vectors.Vector) return Byte_Buffer
    is
-      SI : Byte_Buffer;
-      Kind_Val : Natural;
-      Actual_DN : constant String :=
-        (if Display_Name_Override'Length > 0
-         then Display_Name_Override
-         else Display_Name);
+      SI       : Byte_Buffer;
+      Sig      : constant String := To_String (Ent.Signature);
+      Doc_Text : constant String := To_String (Ent.Documentation);
+      Disp     : constant String :=
+        (if Length (Ent.Display_Name) > 0
+         then To_String (Ent.Display_Name)
+         else To_String (Ent.Name));
    begin
       Encode_String_Field (SI, Symbol_Info_Symbol_Field, Symbol_Str);
-      if Signature'Length > 0 then
+
+      if Sig'Length > 0 then
          declare
             Sig_Doc : constant Byte_Buffer :=
-              Encode_Signature_Documentation (Signature);
+              Encode_Signature_Documentation (Sig);
          begin
             Encode_Submessage_Field
               (SI,
@@ -268,563 +180,388 @@ package body SCIP_Ada.SCIP.Emitter is
                Sig_Doc);
          end;
       end if;
-      if Doc_Comment'Length > 0 then
-         --  Non-code documentation belongs in the documentation array.
+
+      if Doc_Text'Length > 0 then
          Encode_String_Field
-           (SI, Symbol_Info_Documentation_Field, Doc_Comment);
+           (SI, Symbol_Info_Documentation_Field, Doc_Text);
       end if;
-      if Kind_Override >= 0 then
-         Kind_Val := Natural (Kind_Override);
-      else
-         Kind_Val := Mapping.Kind_Value (Kind);
+
+      for R of Rels loop
+         declare
+            RB : Byte_Buffer;
+         begin
+            Encode_String_Field
+              (RB, Relationship_Symbol_Field, To_String (R.Target_Symbol));
+            if R.Is_Implementation then
+               Encode_Varint_Field
+                 (RB, Relationship_Is_Implementation_Field, 1);
+            end if;
+            if R.Is_Type_Definition then
+               Encode_Varint_Field
+                 (RB, Relationship_Is_Type_Definition_Field, 1);
+            end if;
+            Encode_Submessage_Field
+              (SI, Symbol_Info_Relationships_Field, RB);
+         end;
+      end loop;
+
+      Encode_Varint_Field (SI, Symbol_Info_Kind_Field, Kind_Value (Ent.Kind));
+
+      if Disp'Length > 0 then
+         Encode_String_Field (SI, Symbol_Info_Display_Name_Field, Disp);
       end if;
-      Encode_Varint_Field
-        (SI, Symbol_Info_Kind_Field, Kind_Val);
-      if Actual_DN'Length > 0 then
-         Encode_String_Field
-           (SI, Symbol_Info_Display_Name_Field, Actual_DN);
-      end if;
+
       return SI;
    end Encode_Symbol_Info;
 
    ---------------------------------------------------------------------------
-   --  Emit — main entry point
+   --  Emit_Index — emit SCIP index from Semantic_Model
    ---------------------------------------------------------------------------
 
-   procedure Emit
-     (ALI_Data     : SCIP_Ada.ALI.Types.ALI_File;
-      Output_Path  : String;
-      Project_Root : String)
+   procedure Emit_Index
+     (Model       : SCIP_Ada.LAL.Types.Semantic_Model;
+      Output_Path : String;
+      Pkg_Context : SCIP_Ada.SCIP.Symbols.Symbol_Context)
    is
-      Index_Buf : Byte_Buffer;
-      Meta      : constant Byte_Buffer := Encode_Metadata (Project_Root);
-      Ctx       : constant Symbols.Symbol_Context :=
-        Symbols.Make_Context
-          (Manager      => ".",
-           Package_Name => ".",
-           Version      => ".");
-   begin
-      --  Metadata
-      Encode_Submessage_Field (Index_Buf, Index_Metadata_Field, Meta);
+      Index_Buf     : Byte_Buffer;
+      Meta          : constant Byte_Buffer :=
+        Encode_Metadata
+          (To_String (Model.Project_Root), Model.Text_Encoding);
+      Symbol_By_Key : String_Maps.Map;
+      Occs_By_Doc   : Occ_List_Maps.Map;
 
-      --  One Document per source file
-      for File_Idx in 1 .. Integer (ALI_Data.Files.Length) loop
-         declare
-            Doc         : Byte_Buffer;
-            Has_Content : Boolean := False;
-            Rel_Path    : constant String :=
-              To_String (ALI_Data.Files.Element (File_Idx).Path);
-         begin
-            Encode_String_Field
-              (Doc, Document_Relative_Path_Field, Rel_Path);
-            Encode_String_Field
-              (Doc, Document_Language_Field, "ada");
+      --  Sortable entity key/location wrapper
+      type Entity_Ref is record
+         Key         : Unbounded_String;
+         Source_Path : Unbounded_String;
+         Line        : Positive;
+         Column      : Positive;
+      end record;
 
-            --  Scan all sections/entities for occurrences in this file
-            for Sec of ALI_Data.Sections loop
-               for Entity of Sec.Entities loop
-                  declare
-                     Name    : constant String := To_String (Entity.Name);
-                     Sym_Str : constant String :=
-                       Symbols.To_Symbol_String (Entity, Ctx);
-                     Kind    : constant Mapping.SCIP_Symbol_Kind :=
-                       Mapping.To_SCIP_Kind (Entity.Kind);
-                  begin
-                     --  Definition occurrence
-                     if Entity.File_Index = File_Idx then
-                        declare
-                           Occ : constant Byte_Buffer :=
-                             Encode_Occurrence
-                               (Entity.Line, Entity.Column,
-                                Name'Length, Sym_Str,
-                                Symbol_Role_Definition);
-                        begin
-                           Encode_Submessage_Field
-                             (Doc, Document_Occurrences_Field, Occ);
-                           Has_Content := True;
-                        end;
+      package Entity_Ref_Vectors is new Ada.Containers.Vectors
+        (Index_Type   => Positive,
+         Element_Type => Entity_Ref);
 
-                        --  SymbolInformation for this entity
-                        declare
-                           SI : constant Byte_Buffer :=
-                             Encode_Symbol_Info (Sym_Str, Kind, Name);
-                        begin
-                           Encode_Submessage_Field
-                             (Doc, Document_Symbols_Field, SI);
-                        end;
-                     end if;
-
-                     --  Reference occurrences in this file
-                     for Ref of Entity.References loop
-                        if Ref.File_Index = File_Idx then
-                           declare
-                              Role : constant Natural :=
-                                Mapping.To_SCIP_Role (Ref.Kind);
-                              Occ  : constant Byte_Buffer :=
-                                Encode_Occurrence
-                                  (Ref.Line, Ref.Column,
-                                   Name'Length, Sym_Str, Role);
-                           begin
-                              Encode_Submessage_Field
-                                (Doc, Document_Occurrences_Field, Occ);
-                              Has_Content := True;
-                           end;
-                        end if;
-                     end loop;
-                  end;
-               end loop;
-            end loop;
-
-            if Has_Content then
-               Encode_Submessage_Field
-                 (Index_Buf, Index_Documents_Field, Doc);
-            end if;
-         end;
-      end loop;
-
-      --  Write protobuf binary to file
-      declare
-         use Ada.Streams.Stream_IO;
-         F : File_Type;
+      function "<" (L, R : Entity_Ref) return Boolean is
       begin
-         Create (F, Out_File, Output_Path);
-         Write (F, Data (Index_Buf));
-         Close (F);
-      end;
-   end Emit;
-
-   ---------------------------------------------------------------------------
-   --  Is_Project_File — check if a resolved relative path is a project file
-   --
-   --  After Resolve_Source_Path:
-   --   - Project files get a project-relative path (e.g. "src/hello.ads")
-   --     because they were found under a Source_Dir.
-   --   - External files keep their bare ALI name (e.g. "ada.ads",
-   --     "system.ads", "a-textio.ads") because they were not found.
-   --
-   --  Strategy: try to find the file relative to Project_Root.  If that
-   --  fails (--ali-dir mode where root = obj/), fall back to checking
-   --  whether the path contains a directory separator — resolved
-   --  project files always do (e.g. "src/foo.ads") while bare runtime
-   --  names never do (e.g. "a-textio.ads").
-   ---------------------------------------------------------------------------
-
-   function Is_Project_File
-     (Rel_Path     : String;
-      Project_Root : String) return Boolean
-   is
-      use Ada.Directories;
-   begin
-      if Rel_Path'Length = 0 then
-         return False;
-      end if;
-      --  Absolute paths are never project-local
-      if Rel_Path (Rel_Path'First) = '/' then
-         return False;
-      end if;
-
-      --  Primary check: does the file exist under Project_Root?
-      declare
-         Root : constant String :=
-           (if Project_Root'Length > 0
-              and then Project_Root (Project_Root'Last) /= '/'
-            then Project_Root & "/"
-            else Project_Root);
-         Full : constant String := Root & Rel_Path;
-      begin
-         if Exists (Full) then
-            return True;
+         if L.Source_Path /= R.Source_Path then
+            return L.Source_Path < R.Source_Path;
          end if;
-      exception
-         when others => null;
-      end;
-
-      --  Fallback: resolved project files always contain '/' because
-      --  Resolve_Source_Path prepends the source-dir subdirectory
-      --  (e.g. "src/foo.ads").  Bare runtime names (e.g. "ada.ads",
-      --  "a-textio.ads") never contain a separator.
-      for I in Rel_Path'Range loop
-         if Rel_Path (I) = '/' then
-            return True;
+         if L.Line /= R.Line then
+            return L.Line < R.Line;
          end if;
-      end loop;
+         if L.Column /= R.Column then
+            return L.Column < R.Column;
+         end if;
+         return L.Key < R.Key;
+      end "<";
 
-      return False;
-   end Is_Project_File;
+      package Entity_Ref_Sort is new Entity_Ref_Vectors.Generic_Sorting ("<");
 
-   ---------------------------------------------------------------------------
-   --  Encode_ALI_Documents — encode Document submessages for one ALI file
-   ---------------------------------------------------------------------------
+      --  Sortable document symbol wrapper
+      type Sym_Emit_Entry is record
+         Symbol_Str : Unbounded_String;
+         Entity_Key : Unbounded_String;
+      end record;
 
-   procedure Encode_ALI_Documents
-     (Index_Buf    : in out Byte_Buffer;
-      ALI_Data     : SCIP_Ada.ALI.Types.ALI_File;
-      Project_Root : String;
-      Enrichment   : Enrichment_Map)
-   is
-      pragma Unreferenced (Project_Root);
-      Ctx : constant Symbols.Symbol_Context := Enrichment.Pkg_Context;
-   begin
-      for File_Idx in 1 .. Integer (ALI_Data.Files.Length) loop
-         declare
-            Doc         : Byte_Buffer;
-            Has_Content : Boolean := False;
-            Rel_Path    : constant String :=
-              To_String (ALI_Data.Files.Element (File_Idx).Path);
-         begin
-            Encode_String_Field
-              (Doc, Document_Relative_Path_Field, Rel_Path);
-            Encode_String_Field
-              (Doc, Document_Language_Field, "ada");
+      package Sym_Emit_Vectors is new Ada.Containers.Vectors
+        (Index_Type   => Positive,
+         Element_Type => Sym_Emit_Entry);
 
-            for Sec of ALI_Data.Sections loop
-               for Entity of Sec.Entities loop
-                  declare
-                     Name    : constant String := To_String (Entity.Name);
-                     Sym_Str : constant String :=
-                       Symbols.To_Symbol_String (Entity, Ctx);
-                     Kind    : constant Mapping.SCIP_Symbol_Kind :=
-                       Mapping.To_SCIP_Kind (Entity.Kind);
-                  begin
-                     if Entity.File_Index = File_Idx then
-                        declare
-                           Occ : constant Byte_Buffer :=
-                             Encode_Occurrence
-                               (Entity.Line, Entity.Column,
-                                Name'Length, Sym_Str,
-                                Symbol_Role_Definition);
-                        begin
-                           Encode_Submessage_Field
-                             (Doc, Document_Occurrences_Field, Occ);
-                           Has_Content := True;
-                        end;
-
-                        --  Look up enrichment data for this entity
-                        declare
-                           Sig : constant String :=
-                             Lookup_Signature
-                               (Enrichment, Rel_Path, Entity.Line);
-                           Doc_Cmt : constant String :=
-                             Lookup_Doc_Comment
-                               (Enrichment, Rel_Path, Entity.Line);
-                           KO : constant Integer :=
-                             Lookup_Kind_Override
-                               (Enrichment, Rel_Path, Entity.Line);
-                           DN_Ovr : constant String :=
-                             Lookup_Display_Name_Override
-                               (Enrichment, Rel_Path, Entity.Line);
-                           SI  : Byte_Buffer :=
-                             Encode_Symbol_Info
-                               (Sym_Str, Kind, Name, Sig, Doc_Cmt,
-                                Kind_Override         => KO,
-                                Display_Name_Override => DN_Ovr);
-                        begin
-                           --  Append relationships for this entity
-                           for Rel of Enrichment.Relationships loop
-                              if To_String (Rel.File_Path) = Rel_Path
-                                and then Rel.Line = Entity.Line
-                                and then To_String (Rel.Entity_Name) = Name
-                              then
-                                 declare
-                                    Rel_Buf : Byte_Buffer;
-                                 begin
-                                    Encode_String_Field
-                                      (Rel_Buf,
-                                       Relationship_Symbol_Field,
-                                       To_String (Rel.Target_Symbol));
-                                    if Rel.Is_Implementation then
-                                       Encode_Varint_Field
-                                         (Rel_Buf,
-                                          Relationship_Is_Implementation_Field,
-                                          1);
-                                    end if;
-                                    if Rel.Is_Type_Definition then
-                                       Encode_Varint_Field
-                                         (Rel_Buf,
-                                          Relationship_Is_Type_Definition_Field,
-                                          1);
-                                    end if;
-                                    Encode_Submessage_Field
-                                      (SI,
-                                       Symbol_Info_Relationships_Field,
-                                       Rel_Buf);
-                                 end;
-                              end if;
-                           end loop;
-                           Encode_Submessage_Field
-                             (Doc, Document_Symbols_Field, SI);
-                        end;
-                     end if;
-
-                     for Ref of Entity.References loop
-                        if Ref.File_Index = File_Idx then
-                           declare
-                              Role : constant Natural :=
-                                Mapping.To_SCIP_Role (Ref.Kind);
-                              Occ  : constant Byte_Buffer :=
-                                Encode_Occurrence
-                                  (Ref.Line, Ref.Column,
-                                   Name'Length, Sym_Str, Role);
-                           begin
-                              Encode_Submessage_Field
-                                (Doc, Document_Occurrences_Field, Occ);
-                              Has_Content := True;
-                           end;
-                        end if;
-                     end loop;
-                  end;
-               end loop;
-            end loop;
-
-            if Has_Content then
-               Encode_Submessage_Field
-                 (Index_Buf, Index_Documents_Field, Doc);
-            end if;
-         end;
-      end loop;
-   end Encode_ALI_Documents;
-
-   ---------------------------------------------------------------------------
-   --  Emit_Index — emit a combined SCIP index from multiple ALI files
-   ---------------------------------------------------------------------------
-
-   procedure Emit_Index
-     (ALI_Files    : ALI_File_Array;
-      Output_Path  : String;
-      Project_Root : String)
-   is
-   begin
-      Emit_Index (ALI_Files, Output_Path, Project_Root, Empty_Enrichment);
-   end Emit_Index;
-
-   procedure Emit_Index
-     (ALI_Files    : ALI_File_Array;
-      Output_Path  : String;
-      Project_Root : String;
-      Enrichment   : Enrichment_Map)
-   is
-      Index_Buf : Byte_Buffer;
-      Meta      : constant Byte_Buffer := Encode_Metadata (Project_Root);
-   begin
-      Encode_Submessage_Field (Index_Buf, Index_Metadata_Field, Meta);
-
-      for ALI_Data of ALI_Files loop
-         Encode_ALI_Documents (Index_Buf, ALI_Data, Project_Root, Enrichment);
-      end loop;
-
-      declare
-         use Ada.Streams.Stream_IO;
-         F : File_Type;
+      function "<" (L, R : Sym_Emit_Entry) return Boolean is
       begin
-         Create (F, Out_File, Output_Path);
-         Write (F, Data (Index_Buf));
-         Close (F);
-      end;
-   end Emit_Index;
+         if L.Symbol_Str /= R.Symbol_Str then
+            return L.Symbol_Str < R.Symbol_Str;
+         end if;
+         return L.Entity_Key < R.Entity_Key;
+      end "<";
 
-   ---------------------------------------------------------------------------
-   --  Emit_Index with source-dir filtering
-   --
-   --  Only files that exist under Source_Dirs (relative to Project_Root)
-   --  produce Document entries.  Definitions in external files (GNAT
-   --  runtime, dependency libraries) go to Index.external_symbols.
-   --  Documents are deduplicated: if multiple ALI files reference the
-   --  same source file, only one Document is emitted containing the
-   --  union of all occurrences.
-   ---------------------------------------------------------------------------
+      package Sym_Emit_Sort is new Sym_Emit_Vectors.Generic_Sorting ("<");
 
-   procedure Emit_Index
-     (ALI_Files    : ALI_File_Array;
-      Output_Path  : String;
-      Project_Root : String;
-      Enrichment   : Enrichment_Map;
-      Source_Dirs  : SCIP_Ada.Project.String_Vectors.Vector)
-   is
-      pragma Unreferenced (Source_Dirs);
+      --  Occurrence sorting inside a single document
+      function Occ_Less (L_Idx, R_Idx : Positive) return Boolean is
+         L : constant Occurrence_Info := Model.Occurrences (L_Idx);
+         R : constant Occurrence_Info := Model.Occurrences (R_Idx);
+      begin
+         if L.Line /= R.Line then
+            return L.Line < R.Line;
+         end if;
+         if L.Column /= R.Column then
+            return L.Column < R.Column;
+         end if;
+         if L.Role /= R.Role then
+            return L.Role < R.Role;
+         end if;
+         if L.Name_Length /= R.Name_Length then
+            return L.Name_Length < R.Name_Length;
+         end if;
+         return L.Entity_Key < R.Entity_Key;
+      end Occ_Less;
 
-      Index_Buf : Byte_Buffer;
-      Meta      : constant Byte_Buffer :=
-        Encode_Metadata (Project_Root);
+      package Occ_Idx_Sort is new Index_Vectors.Generic_Sorting (Occ_Less);
 
-      --  Deduplication maps (persisted across all ALI files).
-      Seen_Docs     : Signature_Maps.Map;
-      Seen_External : Signature_Maps.Map;
-
-      Ctx : constant Symbols.Symbol_Context := Enrichment.Pkg_Context;
-
-      --  Return the resolved relative path for file index FI
-      --  inside ALI file A, or "" if FI is out of range.
-      function File_Path_For
-        (A  : SCIP_Ada.ALI.Types.ALI_File;
-         FI : Natural) return String
+      --  Resolve relationships for an Entity_Info into sorted Encoded_Rel list
+      function Resolve_Relationships
+        (Ent : Entity_Info) return Encoded_Rel_Vectors.Vector
       is
+         Result : Encoded_Rel_Vectors.Vector;
+         Unique : Encoded_Rel_Vectors.Vector;
       begin
-         if FI in 1 .. Natural (A.Files.Length) then
-            return To_String (A.Files.Element (FI).Path);
-         end if;
-         return "";
-      end File_Path_For;
+         for Rel of Ent.Relationships loop
+            declare
+               Target_Sym : Unbounded_String := Null_Unbounded_String;
+            begin
+               if Length (Rel.Target_Key) > 0
+                 and then Rel.Target_Key /= Ent.Key
+                 and then Symbol_By_Key.Contains (To_String (Rel.Target_Key))
+               then
+                  Target_Sym := To_Unbounded_String
+                    (Symbol_By_Key.Element (To_String (Rel.Target_Key)));
+               end if;
 
-      --  Encode relationships attached to an entity into a
-      --  SymbolInformation buffer.
-      procedure Append_Relationships
-        (SI        : in out Byte_Buffer;
-         Rel_Path  : String;
-         Line      : Positive;
-         Name      : String)
-      is
-      begin
-         for R of Enrichment.Relationships loop
-            if To_String (R.File_Path) = Rel_Path
-              and then R.Line = Line
-              and then To_String (R.Entity_Name) = Name
-            then
-               declare
-                  RB : Byte_Buffer;
-               begin
-                  Encode_String_Field
-                    (RB, Relationship_Symbol_Field,
-                     To_String (R.Target_Symbol));
-                  if R.Is_Implementation then
-                     Encode_Varint_Field
-                       (RB,
-                        Relationship_Is_Implementation_Field,
-                        1);
-                  end if;
-                  if R.Is_Type_Definition then
-                     Encode_Varint_Field
-                       (RB,
-                        Relationship_Is_Type_Definition_Field,
-                        1);
-                  end if;
-                  Encode_Submessage_Field
-                    (SI,
-                     Symbol_Info_Relationships_Field,
-                     RB);
-               end;
+               if Length (Target_Sym) > 0 then
+                  Result.Append
+                    ((Target_Symbol      => Target_Sym,
+                      Is_Implementation  => Rel.Is_Implementation,
+                      Is_Type_Definition => Rel.Is_Type_Definition));
+               end if;
+            end;
+         end loop;
+
+         Rel_Sort.Sort (Result);
+         for R of Result loop
+            if Unique.Is_Empty or else Unique.Last_Element /= R then
+               Unique.Append (R);
             end if;
          end loop;
-      end Append_Relationships;
+         return Unique;
+      end Resolve_Relationships;
 
-      --  Build the Document for Rel_Path by scanning ALL
-      --  ALI files for definitions and references that land
-      --  in that file.  Deduplicates via Seen_Occ.
-      procedure Build_Document (Rel_Path : String) is
-         Doc         : Byte_Buffer;
-         Has_Content : Boolean := False;
-         Seen_Occ    : Signature_Maps.Map;
+      --  Build deterministic global and per-document local symbol strings
+      procedure Assign_Symbols is
+         All_Refs      : Entity_Ref_Vectors.Vector;
+         Local_Counter : Natural := 0;
+         Current_Doc   : Unbounded_String := Null_Unbounded_String;
       begin
-         Encode_String_Field
-           (Doc, Document_Relative_Path_Field, Rel_Path);
-         Encode_String_Field
-           (Doc, Document_Language_Field, "ada");
+         for C in Model.Entities.Iterate loop
+            declare
+               Key : constant String := Entity_Maps.Key (C);
+               Ent : constant Entity_Info := Entity_Maps.Element (C);
+            begin
+               All_Refs.Append
+                 ((Key         => To_Unbounded_String (Key),
+                   Source_Path => Ent.Source_Path,
+                   Line        => Ent.Line,
+                   Column      => Ent.Column));
+            end;
+         end loop;
 
-         for A of ALI_Files loop
-            for Sec of A.Sections loop
-               for Entity of Sec.Entities loop
+         Entity_Ref_Sort.Sort (All_Refs);
+
+         for Ref of All_Refs loop
+            declare
+               Key : constant String := To_String (Ref.Key);
+               Ent : constant Entity_Info := Model.Entities.Element (Key);
+            begin
+               if Ent.Is_Local and then not Ent.Is_External then
+                  if Ent.Source_Path /= Current_Doc then
+                     Current_Doc := Ent.Source_Path;
+                     Local_Counter := 0;
+                  end if;
+                  Local_Counter := Local_Counter + 1;
+                  Symbol_By_Key.Insert
+                    (Key, Symbols.To_Local_Symbol (Local_Counter));
+               else
                   declare
-                     EP   : constant String :=
-                       File_Path_For (A, Entity.File_Index);
-                     Name : constant String :=
-                       To_String (Entity.Name);
-                     Sym  : constant String :=
-                       Symbols.To_Symbol_String (Entity, Ctx);
-                     Kind : constant Mapping.SCIP_Symbol_Kind :=
-                       Mapping.To_SCIP_Kind (Entity.Kind);
+                     Ctx : constant Symbols.Symbol_Context :=
+                       (if Ent.Is_External
+                          and then Length (Ent.External_Manager) > 0
+                        then Symbols.Make_Context
+                          (To_String (Ent.External_Manager),
+                           To_String (Ent.External_Package),
+                           ".")
+                        elsif Ent.Is_External then
+                          Symbols.Make_Context (".", ".", ".")
+                        else Pkg_Context);
+                     Sym : constant String :=
+                       Symbols.To_Symbol_String (Ent.Segments, Ctx);
                   begin
-                     --  Definition in this document
-                     if EP = Rel_Path then
+                     Symbol_By_Key.Insert (Key, Sym);
+                  end;
+               end if;
+            end;
+         end loop;
+      end Assign_Symbols;
+
+      --  Track which external entity keys are actually referenced
+      Referenced_Keys : Bool_Maps.Map;
+
+   begin
+      Encode_Submessage_Field (Index_Buf, Index_Metadata_Field, Meta);
+
+      --  Step 1: Assign SCIP symbol strings deterministically
+      Assign_Symbols;
+
+      --  Step 2: Group occurrences by project-relative document path
+      for I in 1 .. Natural (Model.Occurrences.Length) loop
+         declare
+            Occ  : constant Occurrence_Info := Model.Occurrences (I);
+            Path : constant String := To_String (Occ.Source_Path);
+            Key  : constant String := To_String (Occ.Entity_Key);
+         begin
+            if not Model.Entities.Contains (Key) then
+               raise Constraint_Error with
+                 "occurrence references missing entity: " & Key;
+            end if;
+            if Model.Entities.Element (Key).Is_Local
+              and then Model.Entities.Element (Key).Source_Path /=
+                Occ.Source_Path
+            then
+               raise Constraint_Error with
+                 "local occurrence crosses document boundary: " & Key;
+            end if;
+            if not Referenced_Keys.Contains (Key) then
+               Referenced_Keys.Insert (Key, True);
+            end if;
+            if Occs_By_Doc.Contains (Path) then
+               declare
+                  Vec : Index_Vectors.Vector := Occs_By_Doc.Element (Path);
+               begin
+                  Vec.Append (I);
+                  Occs_By_Doc.Replace (Path, Vec);
+               end;
+            else
+               declare
+                  Vec : Index_Vectors.Vector;
+               begin
+                  Vec.Append (I);
+                  Occs_By_Doc.Insert (Path, Vec);
+               end;
+            end if;
+         end;
+      end loop;
+
+      --  Also mark relationship target keys as referenced so external base
+      --  types/subprograms appear in Index.external_symbols
+      for C in Model.Entities.Iterate loop
+         declare
+            Ent : constant Entity_Info := Entity_Maps.Element (C);
+         begin
+            if not Ent.Is_External then
+               for Rel of Ent.Relationships loop
+                  if Length (Rel.Target_Key) > 0 then
+                     declare
+                        TK : constant String := To_String (Rel.Target_Key);
+                     begin
+                        if not Referenced_Keys.Contains (TK) then
+                           Referenced_Keys.Insert (TK, True);
+                        end if;
+                     end;
+                  end if;
+               end loop;
+            end if;
+         end;
+      end loop;
+
+      --  Step 3: Collect sorted list of project document paths
+      declare
+         Doc_Paths : SCIP_Ada.LAL.Types.String_Vectors.Vector;
+         Seen_Doc  : Bool_Maps.Map;
+      begin
+         for SF of Model.Source_Files loop
+            declare
+               P : constant String := To_String (SF);
+            begin
+               if not Seen_Doc.Contains (P) then
+                  Seen_Doc.Insert (P, True);
+                  Doc_Paths.Append (SF);
+               end if;
+            end;
+         end loop;
+
+         --  Also include any document paths from Occs_By_Doc not already in
+         --  Model.Source_Files (defensive for unit tests building models
+         --  manually).
+         for C in Occs_By_Doc.Iterate loop
+            declare
+               P : constant String := Occ_List_Maps.Key (C);
+            begin
+               if not Seen_Doc.Contains (P) then
+                  Seen_Doc.Insert (P, True);
+                  Doc_Paths.Append (To_Unbounded_String (P));
+               end if;
+            end;
+         end loop;
+
+         declare
+            package Doc_Sort is new
+              SCIP_Ada.LAL.Types.String_Vectors.Generic_Sorting ("<");
+         begin
+            Doc_Sort.Sort (Doc_Paths);
+         end;
+
+         --  Step 4: Emit one Document per project-local file
+         for DP of Doc_Paths loop
+            declare
+               Rel_Path    : constant String := To_String (DP);
+               Doc         : Byte_Buffer;
+               Has_Content : Boolean := False;
+               Seen_Occ    : Bool_Maps.Map;
+               Doc_Syms    : Sym_Emit_Vectors.Vector;
+               Seen_Sym    : Bool_Maps.Map;
+            begin
+               Encode_String_Field
+                 (Doc, Document_Relative_Path_Field, Rel_Path);
+               Encode_String_Field
+                 (Doc, Document_Language_Field, "ada");
+               --  LAL columns count Unicode scalars, with Tab_Stop = 1.
+               Encode_Varint_Field
+                 (Doc, Document_Position_Encoding_Field, 3);
+
+               --  Encode sorted occurrences in this document
+               if Occs_By_Doc.Contains (Rel_Path) then
+                  declare
+                     Indices : Index_Vectors.Vector :=
+                       Occs_By_Doc.Element (Rel_Path);
+                  begin
+                     Occ_Idx_Sort.Sort (Indices);
+
+                     for Idx of Indices loop
                         declare
-                           Def_Key : constant String :=
-                             "D:" & Sym;
+                           Occ : constant Occurrence_Info :=
+                             Model.Occurrences (Idx);
+                           Key : constant String :=
+                             To_String (Occ.Entity_Key);
                         begin
-                           if not Seen_Occ.Contains (Def_Key) then
-                              Seen_Occ.Insert (Def_Key, "");
-
-                              --  Definition occurrence
+                           if Symbol_By_Key.Contains (Key) then
                               declare
-                                 Occ : constant Byte_Buffer :=
-                                   Encode_Occurrence
-                                     (Entity.Line,
-                                      Entity.Column,
-                                      Name'Length, Sym,
-                                      Symbol_Role_Definition);
+                                 Sym : constant String :=
+                                   Symbol_By_Key.Element (Key);
+                                 Occ_Key : constant String :=
+                                   Ada.Strings.Fixed.Trim
+                                     (Positive'Image (Occ.Line),
+                                      Ada.Strings.Left)
+                                   & ":" &
+                                   Ada.Strings.Fixed.Trim
+                                     (Positive'Image (Occ.Column),
+                                      Ada.Strings.Left)
+                                   & ":" & Sym;
                               begin
-                                 Encode_Submessage_Field
-                                   (Doc,
-                                    Document_Occurrences_Field,
-                                    Occ);
-                                 Has_Content := True;
-                              end;
-
-                              --  SymbolInformation w/ enrichment
-                              declare
-                                 Sig : constant String :=
-                                   Lookup_Signature
-                                     (Enrichment, Rel_Path,
-                                      Entity.Line);
-                                 DC : constant String :=
-                                   Lookup_Doc_Comment
-                                     (Enrichment, Rel_Path,
-                                      Entity.Line);
-                                 KO : constant Integer :=
-                                   Lookup_Kind_Override
-                                     (Enrichment, Rel_Path,
-                                      Entity.Line);
-                                 DN : constant String :=
-                                   Lookup_Display_Name_Override
-                                     (Enrichment, Rel_Path,
-                                      Entity.Line);
-                                 SI : Byte_Buffer :=
-                                   Encode_Symbol_Info
-                                     (Sym, Kind, Name,
-                                      Sig, DC, KO, DN);
-                              begin
-                                 Append_Relationships
-                                   (SI, Rel_Path,
-                                    Entity.Line, Name);
-                                 Encode_Submessage_Field
-                                   (Doc,
-                                    Document_Symbols_Field,
-                                    SI);
-                              end;
-                           end if;
-                        end;
-                     end if;
-
-                     --  References in this document
-                     for Ref of Entity.References loop
-                        declare
-                           RP : constant String :=
-                             File_Path_For
-                               (A, Ref.File_Index);
-                        begin
-                           if RP = Rel_Path then
-                              declare
-                                 Ref_Key : constant String :=
-                                   "R:" & Sym & ":"
-                                   & Positive'Image (Ref.Line)
-                                   & ":"
-                                   & Positive'Image (Ref.Column);
-                              begin
-                                 if not Seen_Occ.Contains
-                                          (Ref_Key)
-                                 then
-                                    Seen_Occ.Insert (Ref_Key, "");
+                                 if not Seen_Occ.Contains (Occ_Key) then
+                                    Seen_Occ.Insert (Occ_Key, True);
                                     declare
-                                       Role : constant Natural :=
-                                         Mapping.To_SCIP_Role
-                                           (Ref.Kind);
-                                       Occ : constant Byte_Buffer :=
+                                       Buf : constant Byte_Buffer :=
                                          Encode_Occurrence
-                                           (Ref.Line, Ref.Column,
-                                            Name'Length, Sym,
-                                            Role);
+                                           (Occ.Line,
+                                            Occ.Column,
+                                            Occ.Name_Length,
+                                            Sym,
+                                            Occ.Role);
                                     begin
                                        Encode_Submessage_Field
                                          (Doc,
                                           Document_Occurrences_Field,
-                                          Occ);
+                                          Buf);
                                        Has_Content := True;
                                     end;
                                  end if;
@@ -833,124 +570,107 @@ package body SCIP_Ada.SCIP.Emitter is
                         end;
                      end loop;
                   end;
-               end loop;
-            end loop;
-         end loop;
+               end if;
 
-         if Has_Content then
-            Encode_Submessage_Field
-              (Index_Buf, Index_Documents_Field, Doc);
-         end if;
-      end Build_Document;
-
-   begin
-      Encode_Submessage_Field
-        (Index_Buf, Index_Metadata_Field, Meta);
-
-      --  Pass 1: collect all unique project-local file paths, then sort
-      --  and emit for deterministic output ordering.
-      declare
-         Sorted_Docs : SCIP_Ada.Project.String_Vectors.Vector;
-      begin
-         for ALI_Data of ALI_Files loop
-            for F_Idx in 1 .. Natural (ALI_Data.Files.Length) loop
-               declare
-                  Rel_Path : constant String :=
-                    To_String (ALI_Data.Files.Element (F_Idx).Path);
-               begin
-                  if Is_Project_File (Rel_Path, Project_Root)
-                    and then not Seen_Docs.Contains (Rel_Path)
-                  then
-                     Seen_Docs.Insert (Rel_Path, "");
-                     Sorted_Docs.Append
-                       (To_Unbounded_String (Rel_Path));
-                  end if;
-               end;
-            end loop;
-         end loop;
-
-         declare
-            package Doc_Sort is new
-              SCIP_Ada.Project.String_Vectors.Generic_Sorting ("<");
-         begin
-            Doc_Sort.Sort (Sorted_Docs);
-         end;
-
-         for Doc_Path of Sorted_Docs loop
-            Build_Document (To_String (Doc_Path));
-         end loop;
-      end;
-
-      --  Pass 2: collect external symbols (definitions in
-      --  non-project files).  Collect first, sort by symbol string,
-      --  then emit for deterministic output ordering.
-      declare
-         type Ext_Entry is record
-            Sym  : Unbounded_String;
-            Name : Unbounded_String;
-            Kind : Mapping.SCIP_Symbol_Kind;
-         end record;
-         package Ext_Vectors is new Ada.Containers.Vectors
-           (Positive, Ext_Entry);
-         function "<" (L, R : Ext_Entry) return Boolean is
-           (L.Sym < R.Sym);
-         package Ext_Sort is new Ext_Vectors.Generic_Sorting ("<");
-         Ext_Syms : Ext_Vectors.Vector;
-      begin
-         for ALI_Data of ALI_Files loop
-            for Sec of ALI_Data.Sections loop
-               for Entity of Sec.Entities loop
+               --  Encode SymbolInformation for canonical entities defined in
+               --  this document
+               for C in Model.Entities.Iterate loop
                   declare
-                     EP : constant String :=
-                       File_Path_For (ALI_Data, Entity.File_Index);
+                     Key : constant String := Entity_Maps.Key (C);
+                     Ent : constant Entity_Info := Entity_Maps.Element (C);
                   begin
-                     if EP'Length > 0
-                       and then not Is_Project_File
-                                      (EP, Project_Root)
+                     if not Ent.Is_External
+                       and then To_String (Ent.Source_Path) = Rel_Path
+                       and then Symbol_By_Key.Contains (Key)
                      then
+                        Doc_Syms.Append
+                          ((Symbol_Str =>
+                              To_Unbounded_String
+                                (Symbol_By_Key.Element (Key)),
+                            Entity_Key => To_Unbounded_String (Key)));
+                     end if;
+                  end;
+               end loop;
+
+               Sym_Emit_Sort.Sort (Doc_Syms);
+
+               for SE of Doc_Syms loop
+                  declare
+                     Sym : constant String := To_String (SE.Symbol_Str);
+                  begin
+                     if not Seen_Sym.Contains (Sym) then
+                        Seen_Sym.Insert (Sym, True);
                         declare
-                           Sym : constant String :=
-                             Symbols.To_Symbol_String
-                               (Entity, Ctx);
+                           Ent  : constant Entity_Info :=
+                             Model.Entities.Element
+                               (To_String (SE.Entity_Key));
+                           Rels : constant Encoded_Rel_Vectors.Vector :=
+                             Resolve_Relationships (Ent);
+                           SI   : constant Byte_Buffer :=
+                             Encode_Symbol_Info (Sym, Ent, Rels);
                         begin
-                           if not Seen_External.Contains (Sym)
-                           then
-                              Seen_External.Insert (Sym, "");
-                              Ext_Syms.Append
-                                ((Sym  =>
-                                    To_Unbounded_String (Sym),
-                                  Name =>
-                                    Entity.Name,
-                                  Kind =>
-                                    Mapping.To_SCIP_Kind
-                                      (Entity.Kind)));
-                           end if;
+                           Encode_Submessage_Field
+                             (Doc, Document_Symbols_Field, SI);
+                           Has_Content := True;
                         end;
                      end if;
                   end;
                end loop;
-            end loop;
-         end loop;
 
-         Ext_Sort.Sort (Ext_Syms);
-
-         for E of Ext_Syms loop
-            declare
-               SI : constant Byte_Buffer :=
-                 Encode_Symbol_Info
-                   (To_String (E.Sym),
-                    E.Kind,
-                    To_String (E.Name));
-            begin
-               Encode_Submessage_Field
-                 (Index_Buf,
-                  Index_External_Symbols_Field,
-                  SI);
+               if Has_Content then
+                  Encode_Submessage_Field
+                    (Index_Buf, Index_Documents_Field, Doc);
+               end if;
             end;
          end loop;
       end;
 
-      --  Write protobuf binary to file
+      --  Step 5: Emit sorted Index.external_symbols for referenced externals
+      declare
+         Ext_Syms : Sym_Emit_Vectors.Vector;
+         Seen_Ext : Bool_Maps.Map;
+      begin
+         for C in Model.Entities.Iterate loop
+            declare
+               Key : constant String := Entity_Maps.Key (C);
+               Ent : constant Entity_Info := Entity_Maps.Element (C);
+            begin
+               if Ent.Is_External
+                 and then Referenced_Keys.Contains (Key)
+                 and then Symbol_By_Key.Contains (Key)
+               then
+                  Ext_Syms.Append
+                    ((Symbol_Str =>
+                        To_Unbounded_String (Symbol_By_Key.Element (Key)),
+                      Entity_Key => To_Unbounded_String (Key)));
+               end if;
+            end;
+         end loop;
+
+         Sym_Emit_Sort.Sort (Ext_Syms);
+
+         for SE of Ext_Syms loop
+            declare
+               Sym : constant String := To_String (SE.Symbol_Str);
+            begin
+               if not Seen_Ext.Contains (Sym) then
+                  Seen_Ext.Insert (Sym, True);
+                  declare
+                     Ent  : constant Entity_Info :=
+                       Model.Entities.Element (To_String (SE.Entity_Key));
+                     SI   : constant Byte_Buffer :=
+                       Encode_Symbol_Info
+                         (Sym, Ent, Encoded_Rel_Vectors.Empty_Vector);
+                  begin
+                     Encode_Submessage_Field
+                       (Index_Buf, Index_External_Symbols_Field, SI);
+                  end;
+               end if;
+            end;
+         end loop;
+      end;
+
+      --  Step 6: Write protobuf binary to Output_Path
       declare
          use Ada.Streams.Stream_IO;
          F : File_Type;

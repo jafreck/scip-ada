@@ -4,38 +4,51 @@
   procedure Overloads_Main is
 //          ^^^^^^^^^^^^^^ definition scip-ada . Overloads . Overloads_Main().
 //          kind Function
-//          ^^^^^^^^^^^^^^ definition scip-ada . Overloads . Overloads_Main().
-//          kind Function
   begin
      Converters.Print (42);
-//              ^^^^^ reference scip-ada . Overloads . Print().
+//   ^^^^^^^^^^ reference scip-ada . Overloads . Converters/
+//              ^^^^^ reference scip-ada . Overloads . Converters/Print().
      Converters.Print (3.14);
-//              ^^^^^ reference scip-ada . Overloads . Print().
+//   ^^^^^^^^^^ reference scip-ada . Overloads . Converters/
+//              ^^^^^ reference scip-ada . Overloads . Converters/Print(+1).
      Converters.Print ("hello");
-//              ^^^^^ reference scip-ada . Overloads . Print().
+//   ^^^^^^^^^^ reference scip-ada . Overloads . Converters/
+//              ^^^^^ reference scip-ada . Overloads . Converters/Print(+2).
   
      declare
         S1 : constant String := Converters.To_String (100);
-//      ^^ definition scip-ada . Overloads . S1.
-//      kind Variable
-//                                         ^^^^^^^^^ reference scip-ada . Overloads . To_String().
+//      ^^ definition local 1
+//      kind Constant
+//                    ^^^^^^ reference scip-ada gnat standard . Standard/String#
+//                              ^^^^^^^^^^ reference scip-ada . Overloads . Converters/
+//                                         ^^^^^^^^^ reference scip-ada . Overloads . Converters/To_String().
         S2 : constant String := Converters.To_String (2.718);
-//      ^^ definition scip-ada . Overloads . S2.
-//      kind Variable
-//                                         ^^^^^^^^^ reference scip-ada . Overloads . To_String().
+//      ^^ definition local 2
+//      kind Constant
+//                    ^^^^^^ reference scip-ada gnat standard . Standard/String#
+//                              ^^^^^^^^^^ reference scip-ada . Overloads . Converters/
+//                                         ^^^^^^^^^ reference scip-ada . Overloads . Converters/To_String(+1).
         S3 : constant String := Converters.To_String (True);
-//      ^^ definition scip-ada . Overloads . S3.
-//      kind Variable
-//                                         ^^^^^^^^^ reference scip-ada . Overloads . To_String().
+//      ^^ definition local 3
+//      kind Constant
+//                    ^^^^^^ reference scip-ada gnat standard . Standard/String#
+//                              ^^^^^^^^^^ reference scip-ada . Overloads . Converters/
+//                                         ^^^^^^^^^ reference scip-ada . Overloads . Converters/To_String(+2).
+//                                                    ^^^^ reference scip-ada gnat standard . Standard/Boolean#True.
      begin
         Converters.Print (S1);
-//                        ^^ reference scip-ada . Overloads . S1.
+//      ^^^^^^^^^^ reference scip-ada . Overloads . Converters/
+//                 ^^^^^ reference scip-ada . Overloads . Converters/Print(+2).
+//                        ^^ reference local 1
         Converters.Print (S2);
-//                        ^^ reference scip-ada . Overloads . S2.
+//      ^^^^^^^^^^ reference scip-ada . Overloads . Converters/
+//                 ^^^^^ reference scip-ada . Overloads . Converters/Print(+2).
+//                        ^^ reference local 2
         Converters.Print (S3);
-//                        ^^ reference scip-ada . Overloads . S3.
+//      ^^^^^^^^^^ reference scip-ada . Overloads . Converters/
+//                 ^^^^^ reference scip-ada . Overloads . Converters/Print(+2).
+//                        ^^ reference local 3
      end;
   end Overloads_Main;
 //    ^^^^^^^^^^^^^^ reference scip-ada . Overloads . Overloads_Main().
-//                  ^^^^^^^^^^^^^^ reference scip-ada . Overloads . Overloads_Main().
   

@@ -113,6 +113,7 @@ package SCIP_Ada.SCIP.Protobuf is
    Document_Occurrences_Field    : constant := 2;
    Document_Symbols_Field        : constant := 3;
    Document_Text_Field           : constant := 5;
+   Document_Position_Encoding_Field : constant := 6;
 
    --  Occurrence message
    Occurrence_Range_Field                : constant := 1;

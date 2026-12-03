@@ -2,8 +2,9 @@
 # =============================================================================
 # E2E Tests: Real-World Ada Repository Indexing
 # =============================================================================
-# Clones public Ada git repos at pinned commits, builds them, indexes with
-# scip_ada, and verifies the generated SCIP index for correctness/completeness.
+# Clones public Ada git repos at pinned commits, indexes them directly from
+# source with scip_ada (no compilation required), and verifies the generated
+# SCIP index for correctness/completeness.
 #
 # This complements the snapshot-based e2e_test.sh by exercising scip_ada on
 # real codebases of varying size and complexity.
@@ -11,27 +12,30 @@
 # Prerequisites:
 #   - scip_ada built (make build)
 #   - scip CLI on PATH (https://github.com/sourcegraph/scip/releases)
-#   - GNAT / gprbuild available (via Alire)
 #   - jq available (for JSON parsing)
 #   - git available
 #
 # Environment variables:
-#   REPOS_CACHE_DIR   Override clone cache (default: /tmp/scip-ada-test-repos)
+#   REPOS_CACHE_DIR   Override clone cache (default: tests/.repos-cache)
 #   SKIP_CLONE        Set to 1 to skip cloning (use cached repos only)
+#   KEEP_REPO_INDICES Set to 1 to retain indices/decoded JSON for diagnosis
 # =============================================================================
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SCIP_ADA="$PROJECT_ROOT/bin/scip_ada"
-REPOS_DIR="${REPOS_CACHE_DIR:-/tmp/scip-ada-test-repos}"
+REPOS_DIR="${REPOS_CACHE_DIR:-$SCRIPT_DIR/.repos-cache}"
 
 # ---------------------------------------------------------------------------
 # Set up PATH — need Alire toolchain + scip + HOME/bin
 # ---------------------------------------------------------------------------
 export PATH="$HOME/bin:$PATH"
 cd "$PROJECT_ROOT"
-eval "$(alr printenv 2>/dev/null)" || true
+if [ "${SCIP_ADA_ALIRE_PREFIX:-}" != "$PROJECT_ROOT" ]; then
+  ALIRE_ENV="$(alr printenv)"
+  eval "$ALIRE_ENV"
+fi
 
 # ---------------------------------------------------------------------------
 # Prerequisite checks
@@ -39,7 +43,6 @@ eval "$(alr printenv 2>/dev/null)" || true
 fail_prereq() { echo "error: $1" >&2; exit 1; }
 
 command -v git      >/dev/null 2>&1 || fail_prereq "'git' not found on PATH"
-command -v gprbuild >/dev/null 2>&1 || fail_prereq "'gprbuild' not found on PATH (run from Alire env)"
 command -v scip     >/dev/null 2>&1 || fail_prereq "'scip' CLI not found on PATH"
 command -v jq       >/dev/null 2>&1 || fail_prereq "'jq' not found on PATH"
 [ -x "$SCIP_ADA" ]                  || fail_prereq "scip_ada not found at $SCIP_ADA (run 'make build')"
@@ -76,29 +79,28 @@ clone_repo() {
   local name="$1" url="$2" commit="$3"
   local repo_dir="$REPOS_DIR/$name"
 
-  if [ "${SKIP_CLONE:-0}" = "1" ] && [ -d "$repo_dir/.git" ]; then
-    log "Using cached clone of $name"
-    git -C "$repo_dir" checkout --quiet "$commit" 2>/dev/null || true
-    return 0
-  fi
-
   if [ -d "$repo_dir/.git" ]; then
     local current
-    current="$(git -C "$repo_dir" rev-parse HEAD 2>/dev/null || echo "")"
-    if [ "$current" = "$commit" ]; then
+    current="$(git -C "$repo_dir" rev-parse HEAD)"
+    if [ "$current" = "$commit" ] \
+      && git -C "$repo_dir" diff --quiet "$commit" -- \
+      && git -C "$repo_dir" diff --cached --quiet; then
       log "Cache hit: $name @ ${commit:0:10}"
       return 0
     fi
   fi
+  if [ "${SKIP_CLONE:-0}" = 1 ] || [ -e "$repo_dir" ]; then
+    echo "error: $name cache is absent, modified or not pinned; use a fresh REPOS_CACHE_DIR" >&2
+    return 1
+  fi
 
   log "Cloning $name @ ${commit:0:10} ..."
-  rm -rf "$repo_dir"
   git clone --quiet "$url" "$repo_dir"
   git -C "$repo_dir" checkout --quiet "$commit"
 }
 
-# Create a simple wrapper .gpr inside a repo so scip_ada's lightweight GPR
-# parser can discover Object_Dir reliably.
+# Create an evaluated wrapper project for repositories without a standalone
+# project containing the desired source set.
 write_wrapper_gpr() {
   local repo_dir="$1" gpr_name="$2" src_dirs="$3"
   local excludes="${4:-}"
@@ -188,36 +190,6 @@ verify_metadata() {
   fi
 }
 
-# verify_stats <prefix> <index> <min_docs> <min_defs> <min_occs>
-verify_stats() {
-  local pfx="$1" idx="$2" min_docs="$3" min_defs="$4" min_occs="$5"
-  local docs defs occs
-  docs="$(scip_stats_field "$idx" documents)"
-  defs="$(scip_stats_field "$idx" definitions)"
-  occs="$(scip_stats_field "$idx" occurrences)"
-
-  log_check "documents >= $min_docs (got $docs)"
-  if [ "$docs" -ge "$min_docs" ]; then
-    record_pass "$pfx/documents"
-  else
-    record_fail "$pfx/documents" "expected >= $min_docs, got $docs"
-  fi
-
-  log_check "definitions >= $min_defs (got $defs)"
-  if [ "$defs" -ge "$min_defs" ]; then
-    record_pass "$pfx/definitions"
-  else
-    record_fail "$pfx/definitions" "expected >= $min_defs, got $defs"
-  fi
-
-  log_check "occurrences >= $min_occs (got $occs)"
-  if [ "$occs" -ge "$min_occs" ]; then
-    record_pass "$pfx/occurrences"
-  else
-    record_fail "$pfx/occurrences" "expected >= $min_occs, got $occs"
-  fi
-}
-
 # verify_no_empty_docs <prefix> <index>
 verify_no_empty_docs() {
   local pfx="$1" idx="$2"
@@ -238,7 +210,7 @@ verify_symbols() {
   all_syms="$(scip_all_symbols "$idx")"
   for pat in "$@"; do
     log_check "symbol matches: $pat"
-    if echo "$all_syms" | grep -qi "$pat"; then
+    if grep -qi -- "$pat" <<< "$all_syms"; then
       record_pass "$pfx/sym:$pat"
     else
       record_fail "$pfx/sym:$pat" "no symbol matching '$pat'"
@@ -253,7 +225,7 @@ verify_doc_paths() {
   all_docs="$(scip_doc_paths "$idx")"
   for pat in "$@"; do
     log_check "document matches: $pat"
-    if echo "$all_docs" | grep -qi "$pat"; then
+    if grep -qi -- "$pat" <<< "$all_docs"; then
       record_pass "$pfx/doc:$pat"
     else
       record_fail "$pfx/doc:$pat" "no document matching '$pat'"
@@ -315,7 +287,7 @@ verify_occurrence_ranges() {
 # ---------------------------------------------------------------------------
 
 # verify_exact_stats <prefix> <index> <exp_docs> <exp_defs> <exp_occs>
-# Checks exact counts with a 5% tolerance to allow minor toolchain variations.
+# Pinned-source LAL measurements: exact values, no unmeasured tolerance.
 verify_exact_stats() {
   local pfx="$1" idx="$2" exp_docs="$3" exp_defs="$4" exp_occs="$5"
   local docs defs occs
@@ -330,39 +302,37 @@ verify_exact_stats() {
     record_fail "$pfx/exact_docs" "expected $exp_docs, got $docs"
   fi
 
-  # Definitions: allow ±5%
-  local def_lo def_hi
-  def_lo=$(( exp_defs * 95 / 100 ))
-  def_hi=$(( exp_defs * 105 / 100 ))
-  log_check "definitions ~ $exp_defs ±5% (got $defs, range $def_lo..$def_hi)"
-  if [ "$defs" -ge "$def_lo" ] && [ "$defs" -le "$def_hi" ]; then
+  log_check "exact definitions = $exp_defs (got $defs)"
+  if [ "$defs" -eq "$exp_defs" ]; then
     record_pass "$pfx/exact_defs"
   else
-    record_fail "$pfx/exact_defs" "expected ~$exp_defs ±5%, got $defs"
+    record_fail "$pfx/exact_defs" "expected $exp_defs, got $defs"
   fi
 
-  # Occurrences: allow ±5%
-  local occ_lo occ_hi
-  occ_lo=$(( exp_occs * 95 / 100 ))
-  occ_hi=$(( exp_occs * 105 / 100 ))
-  log_check "occurrences ~ $exp_occs ±5% (got $occs, range $occ_lo..$occ_hi)"
-  if [ "$occs" -ge "$occ_lo" ] && [ "$occs" -le "$occ_hi" ]; then
+  log_check "exact occurrences = $exp_occs (got $occs)"
+  if [ "$occs" -eq "$exp_occs" ]; then
     record_pass "$pfx/exact_occs"
   else
-    record_fail "$pfx/exact_occs" "expected ~$exp_occs ±5%, got $occs"
+    record_fail "$pfx/exact_occs" "expected $exp_occs, got $occs"
   fi
 }
 
-# verify_symbol_kind <prefix> <index> <display_name> <expected_kind>
-# Checks that a symbol with the given display_name has the expected SCIP kind.
-# SCIP SymbolInformation.Kind values: 7=Type, 11=Enum, 17=Function, 30=Package,
-# 49=EnumMember, 54=TypeParameter, 58=Macro, 61=Variable
+# Coordinates select an exact declaration, not the first matching display name.
+# SCIP kinds: 7=Class, 17=Function, 30=Namespace, 49=Struct, 54=Type.
 verify_symbol_kind() {
-  local pfx="$1" idx="$2" dn="$3" exp_kind="$4"
+  local pfx="$1" idx="$2" dn="$3" exp_kind="$4" path="$5" line="$6" column="$7"
   log_check "symbol '$dn' has kind=$exp_kind"
   local actual
-  actual="$(scip print --json "$idx" 2>/dev/null \
-    | jq --arg dn "$dn" '[.documents[]?.symbols[]? | select(.display_name == $dn) | .kind] | first // -1')"
+  if ! actual="$(scip print --json "$idx" \
+    | jq -e -L "$SCRIPT_DIR" --arg path "$path" --argjson line "$line" --argjson column "$column" '
+      include "scip_checks";
+      at($path; $line; $column).symbol as $symbol
+      | [.documents[] | select(.relative_path == $path) | .symbols[]?
+         | select(.symbol == $symbol) | .kind]
+      | if length == 1 then .[0] else error("missing unique declaration information") end')"; then
+    record_fail "$pfx/kind:$dn" "no unique declaration at $path:$line:$column"
+    return
+  fi
   if [ "$actual" -eq "$exp_kind" ]; then
     record_pass "$pfx/kind:$dn"
   else
@@ -370,19 +340,32 @@ verify_symbol_kind() {
   fi
 }
 
-# verify_symbol_signature <prefix> <index> <display_name> <expected_substring>
-# Checks that a symbol's signature_documentation.text contains the expected text.
 verify_symbol_signature() {
-  local pfx="$1" idx="$2" dn="$3" expected="$4"
+  local pfx="$1" idx="$2" dn="$3" expected="$4" path="$5" line="$6" column="$7"
   log_check "symbol '$dn' signature contains '$expected'"
   local sig
-  sig="$(scip print --json "$idx" 2>/dev/null \
-    | jq -r --arg dn "$dn" \
-      '[.documents[]?.symbols[]? | select(.display_name == $dn) | .signature_documentation.text // ""] | map(select(. != "")) | first // ""')"
-  if echo "$sig" | grep -q "$expected"; then
+  if ! sig="$(scip print --json "$idx" \
+    | jq -r -L "$SCRIPT_DIR" --arg path "$path" --argjson line "$line" --argjson column "$column" '
+      include "scip_checks";
+      at($path; $line; $column).symbol as $symbol
+      | [.documents[] | select(.relative_path == $path) | .symbols[]?
+         | select(.symbol == $symbol) | .signature_documentation.text // ""]
+      | if length == 1 then .[0] else error("missing unique declaration information") end')"; then
+    record_fail "$pfx/sig:$dn" "no unique declaration at $path:$line:$column"
+    return
+  fi
+  if grep -Fq -- "$expected" <<< "$sig"; then
     record_pass "$pfx/sig:$dn"
   else
     record_fail "$pfx/sig:$dn" "signature '$(echo "$sig" | head -c 80)' missing '$expected'"
+  fi
+}
+
+finish_index() {
+  if [ "${KEEP_REPO_INDICES:-0}" = 1 ]; then
+    scip print --json "$1" > "$1.json"
+  else
+    rm -f "$1"
   fi
 }
 
@@ -408,32 +391,18 @@ verify_doc_definition_count() {
 # ---------------------------------------------------------------------------
 
 # verify_xref_integrity <prefix> <index>
-# Every symbol referenced in occurrences must have a declaration in
-# symbols[] or external_symbols[].
+# Local symbols must have information and a definition in the same document;
+# global references and relationships must have a known non-self target.
+# Unlike scip v0.6.1 lint's order-dependent Go-map traversal, this resolves
+# relationship targets against the complete index and scopes locals per file.
 verify_xref_integrity() {
   local pfx="$1" idx="$2"
-  log_check "all occurrence symbols have declarations (xref integrity)"
-  local orphans
-  orphans="$(scip print --json "$idx" 2>/dev/null \
-    | jq '. as $root
-      | ([.documents[]?.symbols[]?.symbol] + [.external_symbols[]?.symbol])
-      | map(select(. != null)) | unique as $declared
-      | [$root.documents[]?.occurrences[]?.symbol]
-      | map(select(. != null and . != "")) | unique as $referenced
-      | ($referenced - $declared) | length')"
-  if [ "$orphans" -eq 0 ]; then
+  log_check "per-document locals and global reference/relationship integrity"
+  if scip print --json "$idx" \
+    | jq -e -L "$SCRIPT_DIR" 'include "scip_checks"; index_integrity' >/dev/null; then
     record_pass "$pfx/xref_integrity"
   else
-    # Show sample orphans for debugging
-    local samples
-    samples="$(scip print --json "$idx" 2>/dev/null \
-      | jq -r '. as $root
-        | ([.documents[]?.symbols[]?.symbol] + [.external_symbols[]?.symbol])
-        | map(select(. != null)) | unique as $declared
-        | [$root.documents[]?.occurrences[]?.symbol]
-        | map(select(. != null and . != "")) | unique as $referenced
-        | ($referenced - $declared) | .[:3][]')"
-    record_fail "$pfx/xref_integrity" "$orphans orphaned refs: $(echo "$samples" | tr '\n' ' ')"
+    record_fail "$pfx/xref_integrity" "invalid local, duplicate or dangling symbol/relationship"
   fi
 }
 
@@ -469,7 +438,7 @@ verify_def_ref_balance() {
 # ===========================================================================
 # TEST DEFINITIONS
 # ===========================================================================
-# Each test function: clone → build → index → verify.
+# Each test function: clone → index uncompiled sources → verify.
 # Repos are pinned to exact commit hashes for reproducibility.
 #
 # Verification tiers:
@@ -494,25 +463,16 @@ test_ada_toml() {
     return
   fi
 
-  # Create wrapper .gpr (original uses external-valued Object_Dir)
   local gpr_path
   gpr_path="$(write_wrapper_gpr "$repo_dir" "ada_toml_scip" "src")"
   local gpr_rel
   gpr_rel="$(basename "$gpr_path")"
 
-  log "Building with wrapper .gpr ..."
-  if ! (cd "$repo_dir" && gprbuild -P "$gpr_rel" -q -p -j0 2>&1); then
-    record_fail "$name/build" "gprbuild failed"
-    return
-  fi
-  record_pass "$name/build"
-
   local index="$repo_dir/index.scip"
-  log "Indexing ..."
+  log "Indexing directly from source ..."
   if ! (cd "$repo_dir" && "$SCIP_ADA" index \
         --project "$gpr_rel" \
         --output "$index" \
-        --exclude b__ \
         --quiet 2>&1); then
     record_fail "$name/index" "scip_ada index failed"
     return
@@ -523,21 +483,21 @@ test_ada_toml() {
   verify_metadata      "$name" "$index"
   verify_no_empty_docs "$name" "$index"
   verify_occurrence_ranges "$name" "$index"
-  verify_exact_stats   "$name" "$index" 8 787 4397
+  verify_exact_stats   "$name" "$index" 8 967 5185
 
   # --- Tier 2: Content verifications ---
   verify_symbols       "$name" "$index" "TOML" "Generic_Parse" "File_IO"
   verify_doc_paths     "$name" "$index" "toml.ads" "toml.adb" "toml-generic_parse.ads"
   verify_symbols_have_info "$name" "$index"
   # Load_File is a function (kind=17) with a known signature
-  verify_symbol_kind      "$name" "$index" "Load_File" 17
-  verify_symbol_signature "$name" "$index" "Load_File" "function Load_File"
-  verify_symbol_signature "$name" "$index" "Load_File" "return Read_Result"
+  verify_symbol_kind      "$name" "$index" "Load_File" 17 "src/toml-file_io.ads" 9 13
+  verify_symbol_signature "$name" "$index" "Load_File" "function Load_File" "src/toml-file_io.ads" 9 13
+  verify_symbol_signature "$name" "$index" "Load_File" "return Read_Result" "src/toml-file_io.ads" 9 13
   # Create_Table is a function (kind=17)
-  verify_symbol_kind      "$name" "$index" "Create_Table" 17
-  verify_symbol_signature "$name" "$index" "Create_Table" "return TOML_Value"
-  # TOML_Value is a type (kind=7)
-  verify_symbol_kind      "$name" "$index" "TOML_Value" 7
+  verify_symbol_kind      "$name" "$index" "Create_Table" 17 "src/toml.ads" 322 13
+  verify_symbol_signature "$name" "$index" "Create_Table" "return TOML_Value" "src/toml.ads" 322 13
+  # A private extension of Ada.Finalization.Controlled is tagged (Class=7).
+  verify_symbol_kind      "$name" "$index" "TOML_Value" 7 "src/toml.ads" 35 9
   # toml.ads should have substantial definitions
   verify_doc_definition_count "$name" "$index" "toml\\.ads" 50
 
@@ -545,7 +505,7 @@ test_ada_toml() {
   verify_xref_integrity   "$name" "$index"
   verify_def_ref_balance  "$name" "$index"
 
-  rm -f "$index"
+  finish_index "$index"
 }
 
 # ---------------------------------------------------------------------------
@@ -569,19 +529,11 @@ test_ada_traits_containers() {
   local gpr_rel
   gpr_rel="$(basename "$gpr_path")"
 
-  log "Building with wrapper .gpr ..."
-  if ! (cd "$repo_dir" && gprbuild -P "$gpr_rel" -q -p -j0 2>&1); then
-    record_fail "$name/build" "gprbuild failed"
-    return
-  fi
-  record_pass "$name/build"
-
   local index="$repo_dir/index.scip"
-  log "Indexing ..."
+  log "Indexing directly from source ..."
   if ! (cd "$repo_dir" && "$SCIP_ADA" index \
         --project "$gpr_rel" \
         --output "$index" \
-        --exclude b__ \
         --quiet 2>&1); then
     record_fail "$name/index" "scip_ada index failed"
     return
@@ -592,25 +544,26 @@ test_ada_traits_containers() {
   verify_metadata      "$name" "$index"
   verify_no_empty_docs "$name" "$index"
   verify_occurrence_ranges "$name" "$index"
-  verify_exact_stats   "$name" "$index" 82 2610 16022
+  verify_exact_stats   "$name" "$index" 82 3923 17134
 
   # --- Tier 2: Content verifications ---
   verify_symbols       "$name" "$index" \
     "Conts" "Cursors" "Elements" "Storage"
   verify_doc_paths     "$name" "$index" ".ads" ".adb"
   verify_symbols_have_info "$name" "$index"
-  # Vector and List are types (kind=7)
-  verify_symbol_kind      "$name" "$index" "Vector" 7
-  verify_symbol_kind      "$name" "$index" "List" 7
-  verify_symbol_kind      "$name" "$index" "Map" 7
-  # Element_Access is a subtype/type param (kind=54)
-  verify_symbol_kind      "$name" "$index" "Element_Access" 54
+  # Actual tagged extensions are Class=7; public subtype aliases are Type=54.
+  verify_symbol_kind "$name" "$index" "Vector" 7 "src/conts-vectors-generics.ads" 214 9
+  verify_symbol_kind "$name" "$index" "List" 7 "src/conts-lists-generics.ads" 155 9
+  verify_symbol_kind "$name" "$index" "Map" 7 "src/conts-maps-generics.ads" 155 9
+  verify_symbol_kind "$name" "$index" "Vector subtype" 54 "src/conts-vectors-definite_unbounded.ads" 34 12
+  # An access type is Type=54, not a generic formal type parameter.
+  verify_symbol_kind "$name" "$index" "Element_Access" 54 "src/conts-elements-indefinite.ads" 27 9
 
   # --- Tier 3: Integrity verifications ---
   verify_xref_integrity   "$name" "$index"
   verify_def_ref_balance  "$name" "$index"
 
-  rm -f "$index"
+  finish_index "$index"
 }
 
 # ---------------------------------------------------------------------------
@@ -629,25 +582,16 @@ test_pragmarc() {
     return
   fi
 
-  # PragmARC has no .gpr file; all sources are flat in the repo root.
+  # The wrapper supplies runtime resolution, without compiling anything.
+  # Source-directory behavior is covered separately by make e2e.
   local gpr_path
   gpr_path="$(write_wrapper_gpr "$repo_dir" "pragmarc_scip" "." "compile_all.adb")"
-  local gpr_rel
-  gpr_rel="$(basename "$gpr_path")"
-
-  log "Building with wrapper .gpr ..."
-  if ! (cd "$repo_dir" && gprbuild -P "$gpr_rel" -q -p -j0 2>&1); then
-    record_fail "$name/build" "gprbuild failed"
-    return
-  fi
-  record_pass "$name/build"
-
   local index="$repo_dir/index.scip"
-  log "Indexing ..."
+  log "Indexing directly from source (GPR runtime provider) ..."
   if ! (cd "$repo_dir" && "$SCIP_ADA" index \
-        --project "$gpr_rel" \
+        --project "$(basename "$gpr_path")" \
         --output "$index" \
-        --exclude b__ \
+        --exclude compile_all.adb \
         --quiet 2>&1); then
     record_fail "$name/index" "scip_ada index failed"
     return
@@ -658,7 +602,7 @@ test_pragmarc() {
   verify_metadata      "$name" "$index"
   verify_no_empty_docs "$name" "$index"
   verify_occurrence_ranges "$name" "$index"
-  verify_exact_stats   "$name" "$index" 196 3906 20310
+  verify_exact_stats   "$name" "$index" 196 4869 22694
 
   # --- Tier 2: Content verifications ---
   verify_symbols       "$name" "$index" \
@@ -667,13 +611,13 @@ test_pragmarc() {
     "pragmarc.ads" "pragmarc-data_structures.ads" "pragmarc-sorting-quick.ads"
   verify_symbols_have_info "$name" "$index"
   # Sort is a procedure (kind=17) with known signature fragment
-  verify_symbol_kind      "$name" "$index" "Sort" 17
-  verify_symbol_signature "$name" "$index" "Sort" "procedure Sort"
+  verify_symbol_kind      "$name" "$index" "Sort" 17 "pragmarc-data_structures-lists-unbounded-protection.ads" 105 17
+  verify_symbol_signature "$name" "$index" "Sort" "procedure Sort" "pragmarc-data_structures-lists-unbounded-protection.ads" 105 17
   # Encrypt and Decrypt are functions/procedures (kind=17)
-  verify_symbol_kind      "$name" "$index" "Encrypt" 17
-  verify_symbol_kind      "$name" "$index" "Decrypt" 17
-  verify_symbol_signature "$name" "$index" "Encrypt" "Encrypt"
-  verify_symbol_signature "$name" "$index" "Decrypt" "Decrypt"
+  verify_symbol_kind      "$name" "$index" "Encrypt" 17 "pragmarc-encryption-threefish-block_256.ads" 36 14
+  verify_symbol_kind      "$name" "$index" "Decrypt" 17 "pragmarc-encryption-threefish-block_256.ads" 43 14
+  verify_symbol_signature "$name" "$index" "Encrypt" "procedure Encrypt" "pragmarc-encryption-threefish-block_256.ads" 36 14
+  verify_symbol_signature "$name" "$index" "Decrypt" "procedure Decrypt" "pragmarc-encryption-threefish-block_256.ads" 43 14
   # pragmarc-encryption-threefish.ads should have definitions
   verify_doc_definition_count "$name" "$index" "pragmarc-sorting-quick" 5
   verify_doc_definition_count "$name" "$index" "pragmarc-encryption" 5
@@ -682,7 +626,7 @@ test_pragmarc() {
   verify_xref_integrity   "$name" "$index"
   verify_def_ref_balance  "$name" "$index"
 
-  rm -f "$index"
+  finish_index "$index"
 }
 
 # ---------------------------------------------------------------------------
@@ -704,28 +648,17 @@ test_whitakers_words() {
     return
   fi
 
-  # Whitaker's Words uses a multi-project layout (shared.gpr, latin_utils.gpr,
-  # support_utils.gpr, words_engine.gpr, commands.gpr). Create a single
-  # wrapper GPR that pulls all source dirs together for indexing.
   local gpr_path
   gpr_path="$(write_wrapper_gpr "$repo_dir" "whitakers_words_scip" \
     "src/latin_utils,src/support_utils,src/words_engine,src/commands")"
   local gpr_rel
   gpr_rel="$(basename "$gpr_path")"
 
-  log "Building with wrapper .gpr ..."
-  if ! (cd "$repo_dir" && gprbuild -P "$gpr_rel" -q -p -j0 2>&1); then
-    record_fail "$name/build" "gprbuild failed"
-    return
-  fi
-  record_pass "$name/build"
-
   local index="$repo_dir/index.scip"
-  log "Indexing ..."
+  log "Indexing directly from source ..."
   if ! (cd "$repo_dir" && "$SCIP_ADA" index \
         --project "$gpr_rel" \
         --output "$index" \
-        --exclude b__ \
         --quiet 2>&1); then
     record_fail "$name/index" "scip_ada index failed"
     return
@@ -736,7 +669,7 @@ test_whitakers_words() {
   verify_metadata      "$name" "$index"
   verify_no_empty_docs "$name" "$index"
   verify_occurrence_ranges "$name" "$index"
-  verify_stats         "$name" "$index" 80 1000 5000
+  verify_exact_stats   "$name" "$index" 112 4807 38501
 
   # --- Tier 2: Content verifications ---
   verify_symbols       "$name" "$index" \
@@ -748,7 +681,7 @@ test_whitakers_words() {
   verify_xref_integrity   "$name" "$index"
   verify_def_ref_balance  "$name" "$index"
 
-  rm -f "$index"
+  finish_index "$index"
 }
 
 # ---------------------------------------------------------------------------
@@ -769,26 +702,16 @@ test_sparknacl() {
     return
   fi
 
-  # SPARKNaCl ships sparknacl.gpr but it's a library project with external
-  # variables and a Prove package. Create a simple wrapper for indexing.
   local gpr_path
   gpr_path="$(write_wrapper_gpr "$repo_dir" "sparknacl_scip" "src")"
   local gpr_rel
   gpr_rel="$(basename "$gpr_path")"
 
-  log "Building with wrapper .gpr ..."
-  if ! (cd "$repo_dir" && gprbuild -P "$gpr_rel" -q -p -j0 2>&1); then
-    record_fail "$name/build" "gprbuild failed"
-    return
-  fi
-  record_pass "$name/build"
-
   local index="$repo_dir/index.scip"
-  log "Indexing ..."
+  log "Indexing directly from source ..."
   if ! (cd "$repo_dir" && "$SCIP_ADA" index \
         --project "$gpr_rel" \
         --output "$index" \
-        --exclude b__ \
         --quiet 2>&1); then
     record_fail "$name/index" "scip_ada index failed"
     return
@@ -799,7 +722,7 @@ test_sparknacl() {
   verify_metadata      "$name" "$index"
   verify_no_empty_docs "$name" "$index"
   verify_occurrence_ranges "$name" "$index"
-  verify_stats         "$name" "$index" 30 500 2000
+  verify_exact_stats   "$name" "$index" 51 2593 13795
 
   # --- Tier 2: Content verifications ---
   verify_symbols       "$name" "$index" \
@@ -808,16 +731,16 @@ test_sparknacl() {
     "sparknacl.ads" "sparknacl-sign.ads" "sparknacl-secretbox.ads"
   verify_symbols_have_info "$name" "$index"
   # Keypair is a procedure (kind=17) for generating crypto key pairs
-  verify_symbol_kind      "$name" "$index" "Keypair" 17
+  verify_symbol_kind      "$name" "$index" "Keypair" 17 "src/sparknacl-sign.ads" 14 14
   # Hash is a procedure (kind=17) in hashing packages
-  verify_symbol_kind      "$name" "$index" "Hash" 17
-  verify_symbol_signature "$name" "$index" "Hash" "Hash"
+  verify_symbol_kind      "$name" "$index" "Hash" 17 "src/sparknacl-hashing-sha256.ads" 12 14
+  verify_symbol_signature "$name" "$index" "Hash" "procedure Hash" "src/sparknacl-hashing-sha256.ads" 12 14
 
   # --- Tier 3: Integrity verifications ---
   verify_xref_integrity   "$name" "$index"
   verify_def_ref_balance  "$name" "$index"
 
-  rm -f "$index"
+  finish_index "$index"
 }
 
 # ===========================================================================
