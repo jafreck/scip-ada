@@ -1,386 +1,164 @@
-# scip-ada Design Analysis
+# Architecture
 
-> **Architecture Note:** As of the Libadalang-primary migration (#23), `scip-ada`
-> uses **Libadalang** directly as its sole single-pass semantic analysis engine,
-> eliminating the `gprbuild` / `.ali` compilation prerequisite and the dual
-> ALI+LAL pipeline. The original `.ali` vs Libadalang tradeoff analysis below is
-> preserved for historical context.
->
-> Current discovery evaluates GPR source selection through GNATCOLL.Projects;
-> imported dependencies remain external. Recovery diagnostics, explicit
-> Unicode-scalar range encoding and source-only hardening tests are described
-> in [the integration notes](libadalang.md) and [contributing guide](../CONTRIBUTING.md).
+`scip-ada` is an Ada command-line application that turns source-level
+Libadalang analysis into a SCIP protobuf index. The target project is not
+compiled, and compiler-generated cross-reference files are not inputs.
 
-## 1. Problem Statement
-
-No SCIP indexer exists for Ada/SPARK. The Sourcegraph SCIP ecosystem covers ~14 languages — Ada is not among them. Building `scip-ada` would enable Ada codebases to be indexed by any SCIP-consuming tool (Sourcegraph, Lore, etc.).
-
-## 2. Is GNAT Open Source?
-
-**Yes, completely.** GNAT is part of GCC, licensed under **GPL-3 with GCC Runtime Library Exception** — meaning proprietary Ada code can be compiled with it. FSF GNAT ships with every major Linux distro.
-
-AdaCore also offers GNAT Pro (commercial support), but the compiler itself is fully open.
-
-## 3. SCIP Schema Requirements
-
-An SCIP index consists of:
-
-```
-Index
-├─ metadata: Metadata (tool info, project root)
-├─ documents: Document[] (per-file data)
-│   ├─ language: "ada"
-│   ├─ relativePath: string
-│   ├─ occurrences: Occurrence[]
-│   │   ├─ range: [startLine, startChar, endChar] or [startLine, startChar, endLine, endChar]
-│   │   ├─ symbol: string (fully qualified symbol identifier)
-│   │   └─ symbolRoles: bitset (Definition=1, Import=2, WriteAccess=4, ReadAccess=8, ...)
-│   └─ symbols: SymbolInformation[]
-│       ├─ symbol: string
-│       ├─ kind: Kind enum (Class, Method, Function, Variable, ...)
-│       ├─ displayName: string
-│       ├─ documentation: string[]
-│       └─ relationships: Relationship[] (is_reference, is_implementation, is_type_definition)
-└─ externalSymbols: SymbolInformation[] (symbols from other packages)
+```text
+GPR project or source directory
+              |
+       Source discovery
+              |
+   Libadalang unit provider
+              |
+       Semantic analysis
+              |
+        Semantic_Model
+              |
+     Symbols and protobuf
+              |
+          index.scip
 ```
 
-### Symbol String Format
+## Execution pipeline
 
-```
-<symbol> ::= <scheme> ' ' <package> ' ' <descriptor>+
-           | 'local ' <local-id>
+1. The [CLI](../src/scip_ada-cli.adb) validates arguments, discovers sources,
+   applies path-substring exclusions, and selects package identity.
+2. [Project discovery](../src/scip_ada-project.adb) evaluates a GPR project
+   through GNATCOLL.Projects or recursively scans a directory. The source set
+   is sorted and deduplicated.
+3. The [analyzer](../src/lal/scip_ada-lal-analyzer.adb) creates a Libadalang
+   context, visits input ASTs, and collects canonical entities, occurrences,
+   signatures, comments, and relationships.
+4. The [emitter](../src/scip_ada-scip-emitter.adb) assigns symbols, orders and
+   deduplicates output, and writes the index through the
+   [protobuf encoder](../src/scip_ada-scip-protobuf.adb).
 
-<package> ::= <manager> ' ' <name> ' ' <version>
+## Discovery and index boundaries
 
-<descriptor> ::= <name> '/'    -- Namespace (package)
-               | <name> '#'    -- Type
-               | <name> '.'    -- Term/field
-               | <name> '(' [disambig] ').'  -- Method/subprogram
-               | '[' <name> ']'  -- TypeParameter (generic formal)
-               | '(' <name> ')'  -- Parameter
-```
+For GPR input, the project-file directory is the index root. Evaluated root
+and inherited sources under that directory are indexed. Imported projects
+and sources outside the root remain available for name resolution but are not
+emitted as project documents.
 
-**Ada mapping examples:**
-- `scip-ada gnat ada_runtime 2024 Ada/Text_IO/Put_Line().` → `Ada.Text_IO.Put_Line`
-- `scip-ada . my_project . My_Package/My_Type#` → `My_Package.My_Type`
-- `scip-ada . my_project . My_Package/Process(+1).` → overloaded `My_Package.Process`
+GPR evaluation honors active scenario branches, source lists and exclusions,
+naming rules, and project extensions. The caller must supply the environment
+needed to locate imported projects and the GNAT toolchain.
 
-The SCIP `Language` enum already includes `Ada = 39`.
+For directory input, the supplied directory is the root and `.ads`/`.adb`
+files are found recursively. An explicit provider maps parsed unit names to
+files and compilation-unit roots. Only supplied sources and built-in
+`Standard` are available for semantic resolution.
 
-## 4. Candidate Data Sources
+Failed GPR loading is diagnosed before limited literal `Source_Dirs`
+discovery. This recovery path does not evaluate GPR expressions or imports.
+It uses the same explicit provider as directory mode.
 
-### 4.1 GNAT `.ali` Files
+See [Libadalang integration](libadalang.md) for provider and resolution
+invariants.
 
-GNAT produces `.ali` (Ada Library Information) files as a side effect of every compilation. These contain:
+## Semantic model
 
-- **Dependency information** (which files depend on which)
-- **Cross-reference data** — every entity reference in the compiled unit:
-  - Entity kind (procedure, function, package, type, variable, etc.)
-  - Defining occurrence (file, line, column)
-  - All references (file, line, column, reference type: read/write/call/instantiation/etc.)
+[SCIP_Ada.LAL.Types](../src/scip_ada-lal-types.ads) separates analysis from
+serialization:
 
-The ALI cross-reference format is documented in GNAT source `lib-writ.ads`. Example:
+- **Entities** carry canonical declaration keys, typed scope segments, kinds,
+  source locations, local/external classification, signatures, documentation,
+  and relationships.
+- **Occurrences** identify source locations, roles, and entity keys.
+- **Relationships** identify resolved entity targets and type/implementation
+  flags.
+- **Model metadata** records the project root, selected source paths, source
+  encoding, and unresolved-reference count.
 
-```
-X 1 hello.ads
-1U9*Hello 2:1 3U9*Hello_World 4:3
-X 2 hello.adb
-1K9*Hello 3:1 4P9 Sub{3|1K9}
-```
+Canonical keys are based on declaration path, line, and column. Specification,
+body, and completion occurrences share the canonical target. Generic usages
+link to template declarations where Libadalang supplies that identity.
 
-Entity kind characters include:
-- `K` = package, `U` = unit (subprogram), `P` = procedure, `V` = variable
-- `R` = record type, `E` = enumeration type, `A` = array type
-- `+` = generic formal, `*` = defining occurrence
+## SCIP symbols
 
-Reference type characters include:
-- `r` = reference, `m` = modification, `s` = subprogram call
-- `i` = instantiation, `b` = body, `e` = end of spec
+Global symbols have this shape:
 
-**Pros:**
-- Already produced during normal compilation — zero extra analysis cost
-- Contains fully resolved cross-references (compiler-verified)
-- Covers the entire semantic model (generics, overloading, tagged dispatching)
-- No additional dependencies beyond GNAT
-- Text format, easy to parse
-
-**Cons:**
-- Requires a **successful compilation** — the code must be semantically valid
-- Format is GNAT-internal (documented in `lib-writ.ads`, stable but not a public API)
-- Doesn't include type signatures or hover documentation
-- Missing some SCIP fields (no fine-grained `SymbolInformation.Kind`, no `Relationship.is_implementation`)
-
-### 4.2 Libadalang
-
-AdaCore's standalone library for parsing + name resolution. Key facts:
-
-- **License: Apache 2.0 + LLVM Exception** (very permissive)
-- 100% Ada 2012 syntax parsing, Ada 2022 in progress
-- Error-tolerant — works on incomplete/erroneous code
-- Lazy, on-demand semantic analysis
-- Python, Ada, C, OCaml bindings
-- ~300MB per 100k LOC in memory
-- Active development — v26.0.0 released Nov 2025
-
-API for cross-references:
-```python
-import libadalang as lal
-
-ctx = lal.AnalysisContext()
-unit = ctx.get_from_file("hello.adb")
-
-for node in unit.root.findall(lal.Name):
-    decl = node.p_referenced_decl()
-    if decl:
-        print(f"{node.text} at {node.sloc_range} -> {decl.text} at {decl.sloc_range}")
+```text
+scip-ada <manager> <package> <version> <descriptor-chain>
 ```
 
-**Pros:**
-- Apache 2.0 licensed — no GPL friction
-- Works on incomplete/erroneous code (error recovery)
-- Rich AST — type signatures, documentation comments, generic info
-- Python bindings for fast prototyping
-- Can compute `is_implementation` relationships for tagged types
+Package identity comes from index-root Alire metadata, project/directory
+defaults, and independent CLI overrides.
 
-**Cons:**
-- Name resolution not as complete as GNAT's for corner cases
-- Non-trivial dependency chain (langkit, gnatcoll, etc.)
-- Slower than reading pre-computed `.ali` data
-- Memory-heavy for large projects
+| Descriptor | Meaning |
+|------------|---------|
+| `Name/` | Package or namespace |
+| `Name#` | Type |
+| `Name.` | Term or field |
+| `Name().`, `Name(+1).` | Subprogram with deterministic overload identity |
+| `[Name]` | Generic formal type parameter |
+| `(Name)` | Subprogram parameter |
 
-### 4.3 Ada Language Server (LSP Wrapper)
+For example:
 
-Wrap ALS like `scip-rust` wraps rust-analyzer.
-
-**Pros:** Least initial code, pre-built binaries available.
-
-**Cons:**
-- GPL-3 licensed (distribution implications)
-- Slow — JSON-RPC overhead, designed for interactive use
-- Can't bulk-extract all data efficiently
-- ~450MB baseline + 300MB/100k LOC RAM
-
-**Verdict: Not recommended.** The LSP wrapper approach is the worst of all worlds for batch indexing — slow, memory-heavy, and GPL-3.
-
-## 5. Recommended Architecture: Hybrid `.ali` + Libadalang
-
-### Why hybrid?
-
-1. **`.ali` gives exact, compiler-verified cross-references** — every entity, every reference, every file. Free (already produced by compilation).
-
-2. **Libadalang fills the gaps:**
-   - Type signatures for hover docs (`procedure Foo (X : Integer) return Boolean`)
-   - Documentation comments
-   - `is_implementation` relationships for tagged type dispatching
-   - Symbol kinds at finer granularity than ALI provides
-
-### Data flow
-
-```
-┌─────────────┐     ┌──────────────┐     ┌─────────────┐
-│  gprbuild    │────▷│  .ali files   │────▷│  ALI Parser  │
-│  (compile)   │     │  (xref data)  │     │              │
-└─────────────┘     └──────────────┘     └──────┬──────┘
-                                                 │
-                    ┌──────────────┐              │
-                    │  libadalang   │─────────────┤
-                    │  (types+docs) │     ┌───────▼───────┐
-                    └──────────────┘     │  SCIP Emitter  │
-                                         │  (protobuf)    │
-                                         └───────────────┘
+```text
+scip-ada . Multi_Unit . Utils/Add().
+scip-ada . Tagged_Types . Shapes/Circle#
 ```
 
-### Phase 1: ALI-only MVP
+Typed scope segments preserve package, type, subprogram, and parameter
+boundaries. Local declarations use per-document `local N` symbols.
 
-A standalone tool that:
-1. Accepts a GPR project file or a directory of `.ali` files
-2. Parses all `.ali` files — extracts cross-reference sections
-3. Maps ALI entity kinds to SCIP `SymbolInformation.Kind`
-4. Constructs SCIP symbol strings from Ada qualified names
-5. Emits SCIP protobuf to `index.scip`
+External definitions are included in `external_symbols`. Built-in declarations
+use `gnat standard`; actual GNAT runtime sources use `gnat ada_runtime`.
+Runtime membership comes from predefined-source provenance, excluding sources
+in the loaded project/dependency tree.
 
-This alone provides "go to definition" and "find references."
+## Ada-to-SCIP mapping
 
-### Phase 2: Libadalang enrichment
+| Ada declaration | SCIP kind |
+|-----------------|-----------|
+| Package, generic package, package instantiation or renaming | Namespace |
+| Procedure, function, generic subprogram or subprogram renaming | Function |
+| Entry or entry body | Method |
+| Tagged record, task type, protected type | Class |
+| Interface type | Interface |
+| Untagged record | Struct |
+| Enumeration / enumeration literal | Enum / EnumMember |
+| Record component or discriminant | Field |
+| Subprogram parameter | Parameter |
+| Constant or named number | Constant |
+| Generic formal type | TypeParameter |
+| Scalar, array, access, private type, or subtype | Type |
+| Variable, exception, label, task object, protected object | Variable |
 
-Add an optional libadalang pass that:
-1. Parses source files to extract type signatures
-2. Extracts leading comments as documentation
-3. Computes tagged-type dispatch relationships
-4. Provides finer `SymbolInformation.Kind` values
+Declarations, bodies, and completions carry the definition role. `with`
+references carry the import role. Assignment targets and writable actual
+parameters carry write access; reads, calls, type references, and `end` names
+carry read access.
 
-### Phase 3: SPARK annotations
+Signatures are emitted as `signature_documentation`; leading Ada comments
+become documentation. Derived types and implemented interfaces carry
+`is_type_definition`; overriding operations carry `is_implementation`.
+Relationships require resolved targets, not synthesized names.
 
-Optional handling of SPARK-specific constructs:
-- `Pre`/`Post` contracts as documentation
-- `Ghost` entities flagged appropriately
-- `Depends`/`Global` contracts encoded as additional docs
+## Encoding and determinism
 
-## 6. Ada-to-SCIP Mapping
+Document paths are relative to the index root, with `/` separators. The
+absolute project-root URI percent-encodes reserved characters.
 
-### Entity Kind Mapping
+Ranges use zero-based lines and UTF-32 Unicode-scalar columns. A tab occupies
+one column. Source-directory and recovery inputs are UTF-8; GPR input uses the
+project charset. Disk-encoding metadata is separate from range encoding and
+is unspecified when SCIP cannot represent the charset.
 
-| Ada Construct | ALI Kind | SCIP Kind |
-|--------------|----------|-----------|
-| Package spec | `K` | `Package` (35) |
-| Package body | `K` (body) | `Package` (35) |
-| Procedure | `U`/`V` | `Function` (17) |
-| Function | `U`/`V` | `Function` (17) |
-| Entry | `Y` | `Method` (26) |
-| Record type | `R` | `Struct` (49) |
-| Tagged type | `R` (tagged) | `Class` (7) |
-| Interface type | — | `Interface` (21) |
-| Enumeration type | `E` | `Enum` (11) |
-| Enum literal | `n` | `EnumMember` (12) |
-| Variable/Object | `v` | `Variable` (61) |
-| Constant | `v` (const) | `Constant` (8) |
-| Named number | `N` | `Constant` (8) |
-| Generic formal type | `+` | `TypeParameter` (58) |
-| Exception | `X` | `Event` (13) |
-| Task type | `T` | `Class` (7) |
-| Protected type | `P` | `Class` (7) |
-| Subtype | — | `Type` (54) |
-| Access type | — | `Type` (54) |
+The emitter sorts documents, entities, occurrences, relationships, and
+external symbols, deduplicating repeated occurrences and relationships.
+Local symbol numbering is deterministic within each document.
 
-### Symbol String Construction
+## Failure contract
 
-Ada's hierarchical namespace maps naturally to SCIP descriptors:
+Recoverable parse and resolution problems produce diagnostics while preserving
+usable information. An unresolved or unproven ambiguous target is not guessed.
+Partial output can be successful, so consumers should retain warnings.
 
-```
--- Ada: My_App.Utils.Math.Add (a function)
--- SCIP: scip-ada . my_app . My_App/Utils/Math/Add().
-
--- Ada: Sensors.Temperature_Sensor (a tagged type)
--- SCIP: scip-ada . sensors . Sensors/Temperature_Sensor#
-
--- Ada: Sensors.Temperature_Sensor.Read (a method)
--- SCIP: scip-ada . sensors . Sensors/Temperature_Sensor#Read().
-
--- Ada: Ada.Text_IO.Put_Line (standard library)
--- SCIP: scip-ada gnat ada_runtime . Ada/Text_IO/Put_Line().
-```
-
-Child packages use nested namespace descriptors:
-```
--- Ada: Parent.Child.Grandchild.Proc
--- SCIP: scip-ada . project . Parent/Child/Grandchild/Proc().
-```
-
-Generic instantiations are disambiguated:
-```
--- Ada: My_Lists is new Ada.Containers.Doubly_Linked_Lists (Integer)
--- SCIP: scip-ada . project . My_Package/My_Lists.
--- with relationship: is_reference to the generic template
-```
-
-### Reference Role Mapping
-
-| ALI Ref Type | SCIP SymbolRole |
-|-------------|----------------|
-| `r` (reference) | `ReadAccess` (8) |
-| `m` (modification) | `WriteAccess` (4) |
-| `s` (subprogram call) | `ReadAccess` (8) |
-| `b` (body) | `Definition` (1) |
-| `c` (completion) | `Definition` (1) |
-| `i` (instantiation) | `ReadAccess` (8) |
-| `w` (with) | `Import` (2) |
-
-## 7. Implementation Language
-
-### Option A: Rust
-
-**Recommended for distribution.**
-
-- Single statically-linked binary, like other SCIP indexers
-- `prost` crate for SCIP protobuf emission
-- No runtime dependencies (important — Ada devs may not have Python/Node)
-- Fast `.ali` file parsing
-
-Would shell out to `gprbuild` for compilation, then parse `.ali` files directly.
-
-### Option B: Python
-
-**Best for prototyping.**
-
-- Libadalang has first-class Python bindings
-- `protobuf` package for SCIP emission
-- Fastest time-to-working-prototype
-- Distribute via `pip`
-
-### Option C: Ada
-
-- Use libadalang directly (it's an Ada library)
-- Native performance
-- Philosophically consistent
-- Harder to distribute (GNAT needed to build)
-
-### Recommendation
-
-**Start in Python** for rapid prototyping with libadalang. **Port to Rust** for the production binary once the mapping is verified.
-
-## 8. Milestones
-
-| Milestone | Scope | Effort |
-|-----------|-------|--------|
-| **M1: ALI parser** | Parse `.ali` cross-reference sections, emit raw data | 1 week |
-| **M2: SCIP emitter** | Map ALI data to SCIP protobuf, produce valid `index.scip` | 1 week |
-| **M3: End-to-end** | `gprbuild` → `.ali` → SCIP pipeline, test on real Ada projects | 1 week |
-| **M4: Libadalang enrichment** | Type signatures, docs, relationships | 2 weeks |
-| **M5: SPARK support** | Contracts as docs, Ghost handling | 1 week |
-| **M6: Rust port** | Rewrite core in Rust for single-binary distribution | 2-3 weeks |
-
-## 9. SPARK-Specific Considerations
-
-SPARK is a subset of Ada with formal verification annotations. For SCIP:
-
-- **Code cross-references** come for free (SPARK is valid Ada)
-- **Proof aspects** (`Pre`, `Post`, `Contract_Cases`) → encode as `SymbolInformation.documentation`
-- **`Ghost` entities** → could use `SymbolRole.Generated` flag
-- **`Depends`/`Global` contracts** → additional documentation, not SCIP relationships
-
-For v1, treat SPARK as Ada. Annotations appear in source and are parseable but don't need special SCIP semantics.
-
-## 10. SCIP Indexer Speed Comparison
-
-For context on expected performance:
-
-| Indexer | Backend | Speed (relative) |
-|---------|---------|-------------------|
-| scip-go | Custom (standalone) | Very fast — Go's simple type system |
-| scip-typescript | Wraps `tsc` | Fast — incremental |
-| scip-java | Wraps `javac` (SemanticDB) | Fast — piggybacks on build |
-| scip-python | Custom (Pyright/tree-sitter) | Fast |
-| scip-dotnet | Wraps Roslyn | Medium |
-| scip-rust | Wraps rust-analyzer | Slow — full type inference + trait solving |
-| scip-clang | Wraps clang | Slow — C++ is C++ |
-| **scip-ada (projected)** | `.ali` files (pre-computed) | **Fast** — reading pre-computed data, no analysis |
-
-The `.ali`-based approach should be among the fastest SCIP indexers because it reads pre-computed compiler output rather than performing its own analysis.
-
-## 11. Lore Integration
-
-Adding scip-ada to Lore requires three small changes:
-
-### Registry entry (`src/scip/registry.ts`)
-```typescript
-ada: {
-  command: 'scip-ada',
-  args: ['index', '--project', '{project}', '--output', '{output}'],
-}
-```
-
-### Install spec (`src/scip/installer.ts`)
-```typescript
-{
-  command: 'scip-ada',
-  languages: ['ada'],
-  method: 'github-binary',
-  repo: 'user/scip-ada',
-  assetName: (tag) => `scip-ada-${tag}-${os}-${cpu}`,
-}
-```
-
-### Build file indicators (`src/indexer/stages/scip-indexer.ts`)
-```typescript
-ada: ['*.gpr', 'alire.toml'],
-```
+Invalid or empty inputs, an analysis with no project-local declarations, and
+output errors fail the command. Warnings and errors remain visible under
+`--quiet`. See the [CLI reference](../README.md#cli-reference) and
+[test guide](../CONTRIBUTING.md#tests).

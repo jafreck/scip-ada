@@ -1,137 +1,99 @@
-# Libadalang Integration Notes
+# Libadalang integration
 
-## Overview
+[Libadalang](https://github.com/AdaCore/libadalang) provides parsing, ASTs, and
+semantic queries. The indexer uses its Ada API directly; Python bindings or a
+language-server process are not required. The dependency constraint is
+declared in [alire.toml](../alire.toml).
 
-[Libadalang](https://github.com/AdaCore/libadalang) is AdaCore's library for
-parsing and semantic analysis of Ada code. Licensed under **Apache 2.0 + LLVM
-Exception** — the most permissive license in the Ada tooling ecosystem.
+## Analysis context
 
-## Key APIs for SCIP
+[SCIP_Ada.LAL.Analyzer](../src/lal/scip_ada-lal-analyzer.adb) selects a provider
+according to the input:
 
-### Name Resolution
-```python
-import libadalang as lal
+| Input | Unit provider | Source charset |
+|-------|---------------|----------------|
+| Loaded GPR project | `Libadalang.Project_Provider` with GNATCOLL.Projects | Project charset |
+| Source directory | `SCIP_Ada.LAL.Source_Provider` | UTF-8 |
+| Failed-GPR recovery | `SCIP_Ada.LAL.Source_Provider` | UTF-8 |
 
-ctx = lal.AnalysisContext()
-unit = ctx.get_from_file("hello.adb")
+The GPR provider owns the project tree and environment for context lifetime.
+Imported dependencies and predefined runtime sources can participate in name
+resolution without becoming local index documents.
 
-for name in unit.root.findall(lal.Name):
-    decl = name.p_referenced_decl()
-    if decl:
-        print(f"{name.text} -> {decl.p_defining_name().text}")
-```
+Contexts retain trivia for documentation extraction. `Tab_Stop => 1` makes
+source columns count Unicode scalars rather than expanded tab stops.
 
-### Type Information
-```python
-for expr in unit.root.findall(lal.Expr):
-    typ = expr.p_expression_type()
-    if typ:
-        print(f"{expr.text} : {typ.p_defining_name().text}")
-```
+## Explicit source-file provider
 
-### Subprogram Signatures
-```python
-for subp in unit.root.findall(lal.SubpDecl):
-    spec = subp.f_subp_spec
-    params = spec.f_subp_params
-    ret = spec.f_subp_returns
-    # Build signature string from these
-```
+[Source_Provider.Create](../src/lal/scip_ada-lal-source_provider.ads) builds a
+case-insensitive unit-name/kind map using Libadalang's parser.
 
-### Tagged Type Hierarchies
-```python
-for typ in unit.root.findall(lal.TypeDecl):
-    if typ.p_is_tagged_type():
-        # Find parent type
-        parent = typ.p_base_type()
-        # Find all primitive operations
-        prims = typ.p_get_primitives()
-```
+1. A parse-only context reads supplied UTF-8 files with an explicit provider
+   that rejects dependency lookup.
+2. Raw AST fields supply unit names and specification/body kinds. Each mapping
+   records a filename and a PLE root index for the compilation unit.
+3. The completed provider supplies files and roots for semantic analysis.
 
-## Use in scip-ada
+Discovery must not perform name resolution or populate lexical environments.
+It uses `Kind`, `F_` accessors, and syntax text rather than `P_` properties:
+semantic property wrappers can populate environments before the map is ready.
+Even discovery's context has an explicit provider, so source-directory
+indexing does not initialize a default GPR provider or invoke `gnatls`.
 
-Libadalang is `scip-ada`'s **primary single-pass analysis engine** (`SCIP_Ada.LAL.Analyzer`).
-In one AST traversal per source file it extracts:
+The map supports Unicode and dotted names, child and generic units, separate
+subunits, and multiple compilation units in one file. It does not infer unit
+identity from filenames. Duplicate name/kind pairs warn and retain the first
+source-vector entry.
 
-1. **Definitions & cross-references** — via `P_Referenced_Defining_Name`, `P_Canonical_Part`, `P_Get_Uninstantiated_Node`, and `P_Is_Write_Reference`
-2. **Type signatures** — for `SymbolInformation.signature_documentation`
-3. **Documentation comments** — leading `--` comments before declarations
-4. **Type & override relationships** — derived types, implemented interfaces, and `P_Base_Subp_Declarations`
-5. **Fine-grained symbol kinds** — `Interface`, `Class` (tagged/task/protected), `Struct` (untagged record), `Parameter`, `Field`, `TypeParameter`, etc.
-6. **Project resolution** — uses `Libadalang.Project_Provider` (with `GNATCOLL.Projects`) for `.gpr` projects, with an explicit `SCIP_Ada.LAL.Source_Provider` when GPR loading fails or when indexing via `--source-dir`
+Files with parse diagnostics and pragma-only files supply no mappings. The
+analyzer still processes input files independently for recoverable declarations
+and diagnostics. Missing units produce diagnostic-bearing analysis units;
+only supplied sources and built-in `Standard` are available in this mode.
 
-Discovery also uses `GNATCOLL.Projects`, so the files indexed match evaluated
-GPR source attributes rather than a textual approximation. The local set is
-root-project and inherited sources under the GPR directory; imported projects
-are resolution-only. Invalid GPRs produce diagnostics before limited literal
-source-directory recovery.
+## Semantic extraction
 
-The source-file provider discovers names/kinds using LAL's raw AST fields
-and records each compilation unit's file and PLE root index. It handles multiple
-units per file, child/generic units and separate subunits without filename
-assumptions. Even its parse-only discovery context has an explicit empty
-provider: no default empty-GPR initialization or `gnatls` subprocess is needed.
-It never calls `P_` properties during discovery, including those named
-"syntactic": these can initialize lexical environments and prematurely resolve
-task/protected types against an incomplete map. The parse-only provider rejects
-dependency lookups; only the completed provider enables semantic resolution.
-Only supplied sources and LAL's built-in `Standard` are available in this mode;
-missing runtime/external units return diagnostic-bearing analysis units.
-Duplicate name/kind pairs warn and keep the first source-vector entry.
-Diagnostic-bearing and pragma-only files supply no mappings; the analyzer still
-parses input files independently for recoverable declarations and diagnostics.
+The analyzer uses canonical and uninstantiated declaration identities to join
+specifications, bodies, completions, and generic-template references.
+`P_Referenced_Defining_Name` resolves name targets; `P_Is_Write_Reference`
+helps classify access roles. Imprecise fallback is disabled.
 
-Reference queries disable `Imprecise_Fallback`. Expected `Property_Error`s are
-handled narrowly; unrelated exceptions reach the CLI and cause failure.
-LAL may choose a first solution for illegal ambiguous code. Competing call
-profiles are therefore retained as possible unless independent declaration/type
-evidence rules them out. Unknown syntax and failed evidence queries never count
-as incompatibility. A selected declaration must be the sole remaining profile;
-otherwise a source-located diagnostic accompanies the omission. Callable
-subreferences that rely on that unproven context are omitted too. The bounded
-evidence analysis is intentionally conservative, not a legality checker.
-Uncertainty is keyed by AST node identity, not overlapping source coordinates,
-so a first-statement failure cannot suppress later sibling calls.
-Only resolved relationship keys are emitted, never synthesized target names.
-Parse diagnostics and unresolved-name counts remain visible even with
-`--quiet`; an analysis with no project-local declarations fails.
+The semantic model contains:
 
-Source-directory and fallback contexts/providers both use UTF-8. GPR contexts
-honor the project's charset. `Tab_Stop => 1` makes LAL columns count Unicode
-scalars, which are emitted with `Document.position_encoding = 3` (UTF-32).
-This is separate from `Metadata.text_document_encoding`, which describes
-source bytes and is unspecified for unsupported disk encodings.
+- Typed scope descriptors and declaration kinds.
+- Definition, import, read, and write occurrences.
+- Subprogram signatures and leading `--` documentation blocks.
+- Derived-type/interface relationships and overriding-subprogram targets.
+- Local versus external entities and runtime provenance.
 
-Runtime symbol identity uses GNATCOLL's actual predefined source provenance,
-excluding every source in the loaded project/dependency tree. Neither
-GNAT-looking basenames nor directory spelling establishes runtime identity.
+See [architecture and SCIP mapping](design.md) for the output contract.
 
-## Installation
+## Conservative resolution
 
-### Via Alire (recommended)
-```sh
-alr get libadalang
-alr build
-```
+Libadalang can return a candidate for illegal ambiguous code. The analyzer
+therefore retains competing callable profiles unless independent
+declaration/type evidence excludes them. Unknown expressions and failed
+evidence queries do not count as incompatibility.
 
-### Via pip (Python bindings)
-```sh
-pip install libadalang
-```
+A selected profile must be the sole remaining candidate. Otherwise the
+reference, and callable subreferences that depend on that unproven context,
+are omitted with a source-located warning. Uncertain contexts are keyed by AST
+node identity. Evidence analysis is bounded and is not an Ada legality checker.
 
-### From source
-See https://github.com/AdaCore/libadalang/blob/master/user_manual/building.rst
+Expected Libadalang `Property_Error`s are handled at the affected queries.
+Unrelated exceptions reach the CLI and fail the command. Only resolved
+relationship targets are emitted.
 
-## Memory Characteristics
+## Diagnostics and limits
 
-- ~300MB per 100k lines of Ada code
-- 450MB baseline for the runtime
-- Generics and tagged types increase usage
-- Aggregate projects may multiply usage
+Parse diagnostics and unresolved-name counts remain visible under `--quiet`.
+Useful declarations can survive incomplete code; an analysis without
+project-local declarations fails.
 
-## Limitations
+Full dependency and runtime resolution requires a usable GPR environment.
+Source-directory mode intentionally does not discover a toolchain or search
+for unsupplied units. Semantic coverage for complex generics, Ada 2022, and
+erroneous code is limited by Libadalang and the indexer's conservative rules.
 
-- Name resolution is not 100% complete for all Ada constructs
-- Some complex generics may not resolve
-- Ada 2022 support is in progress (not yet complete)
-- Requires Ada project configuration (`.gpr` file) for full resolution
+SCIP position encoding is UTF-32, independently of source disk encoding. GPR
+charsets unsupported by SCIP's text-encoding enum leave disk-encoding metadata
+unspecified.
