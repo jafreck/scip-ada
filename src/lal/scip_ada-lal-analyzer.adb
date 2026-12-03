@@ -95,13 +95,24 @@ package body SCIP_Ada.LAL.Analyzer is
       return Unit_Provider_Reference
    is
       Count : constant Natural := Natural (Source_Files.Length);
-      Files : VFS.File_Array (1 .. Count);
+      Files : VFS.File_Array_Access := null;
    begin
+      Files := new VFS.File_Array (1 .. Count);
       for I in 1 .. Count loop
          Files (I) := VFS.Create (VFS."+" (To_String (Source_Files (I))));
       end loop;
-      return Libadalang.Auto_Provider.Create_Auto_Provider_Reference
-        (Files, Charset => "utf-8");
+      declare
+         Provider : constant Unit_Provider_Reference :=
+           Libadalang.Auto_Provider.Create_Auto_Provider_Reference
+             (Files.all, Charset => "utf-8");
+      begin
+         VFS.Unchecked_Free (Files);
+         return Provider;
+      end;
+   exception
+      when others =>
+         VFS.Unchecked_Free (Files);
+         raise;
    end Make_Auto_Provider;
 
    function Create_Analysis_Context
