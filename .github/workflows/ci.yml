@@ -91,14 +91,8 @@ jobs:
             exit 1
           fi
           "$gdb_path" --configuration
-          alr exec -- "$gdb_path" --batch \
-            -ex "set pagination off" \
-            -ex run \
-            -ex "info files" \
-            -ex "info sharedlibrary" \
-            -ex "thread apply all bt 30" \
-            -ex "info registers" \
-            -ex 'x/12i $pc' \
+          # A command file avoids Windows argument splitting in alr exec.
+          alr exec -- "$gdb_path" --batch -x tests/windows-ci.gdb \
             --args ./bin/test_runner.exe
 
       - name: Install scip CLI
