@@ -1,8 +1,8 @@
 set pagination off
-set breakpoint pending on
 # Stop before recursive Windows exception dispatch exhausts the stack.
-break RtlRaiseStatus
-run
+start
+break 'ntdll!RtlRaiseStatus'
+continue
 info files
 info sharedlibrary
 thread apply all bt 200
