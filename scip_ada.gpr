@@ -5,6 +5,15 @@ project Scip_Ada is
    type Static_Link_Mode is ("yes", "no");
    Static_Link : Static_Link_Mode := external ("STATIC_LINK", "yes");
 
+   Traceback_Switches := ("-Es");
+   case Scip_Ada_Config.Alire_Host_OS is
+      when "windows" =>
+         --  GNAT traceback capture can crash on handled GNAT.Expect exits.
+         Traceback_Switches := ();
+      when others =>
+         null;
+   end case;
+
    for Source_Dirs use ("src/", "src/lal/", "config/");
    for Object_Dir use "obj/" & Scip_Ada_Config.Build_Profile;
    for Create_Missing_Dirs use "True";
@@ -20,14 +29,14 @@ project Scip_Ada is
    end Compiler;
 
    package Binder is
-      for Switches ("Ada") use ("-Es"); --  Symbolic traceback
+      for Switches ("Ada") use Traceback_Switches;
       case Scip_Ada_Config.Build_Profile is
          when "release" =>
             case Static_Link is
                when "yes" =>
-                  for Switches ("Ada") use ("-Es", "-static");
+                  for Switches ("Ada") use Traceback_Switches & ("-static");
                when "no" =>
-                  for Switches ("Ada") use ("-Es");
+                  for Switches ("Ada") use Traceback_Switches;
             end case;
          when others =>
             null;

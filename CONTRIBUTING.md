@@ -91,6 +91,12 @@ checkout, including on Windows.
 Windows CI caches resolved dependency builds separately from test results and
 collects a GDB backtrace if the native test process fails.
 
+Automatic exception traceback capture (`-Es`) is disabled on Windows for both
+the application and tests. GNAT's traceback collector can fail in
+`RtlVirtualUnwind` while handling an ordinary `GNAT.Expect.Process_Died`
+exception. Exception handling and error messages remain enabled; Linux and
+macOS retain symbolic traceback capture.
+
 ### End-to-end tests
 
 E2E tests copy only fixture sources and GPR files into fresh directories under

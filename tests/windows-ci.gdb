@@ -1,9 +1,5 @@
 set pagination off
-# Stop before recursive Windows exception dispatch exhausts the stack.
-start
-set language c
-break 'ntdll!RtlRaiseStatus'
-continue
+run
 info files
 info sharedlibrary
 thread apply all bt 200

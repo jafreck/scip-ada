@@ -82,6 +82,17 @@ jobs:
             }
           '
 
+      - name: Verify source-directory indexing (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $index = Join-Path $env:RUNNER_TEMP "source-only.scip"
+          alr exec -- .\bin\scip_ada.exe index --source-dir tests/fixtures/multi_unit/src --output $index --quiet
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $text = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($index))
+          if (-not $text.Contains("multi_main.adb") -or -not $text.Contains("Utils/Add().")) {
+            throw "Source-directory index is missing the expected document or cross-file symbol"
+          }
+
       - name: Diagnose Windows native test failure
         if: runner.os == 'Windows' && failure() && steps.windows_tests.outcome == 'failure'
         shell: bash
