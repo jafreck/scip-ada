@@ -1,6 +1,7 @@
 set pagination off
 # Stop before recursive Windows exception dispatch exhausts the stack.
 start
+set language c
 break 'ntdll!RtlRaiseStatus'
 continue
 info files
