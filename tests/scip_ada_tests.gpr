@@ -1,6 +1,5 @@
 with "aunit";
 with "libadalang.gpr";
-with "../config/scip_ada_config.gpr";
 
 project Scip_Ada_Tests is
 
@@ -20,12 +19,7 @@ project Scip_Ada_Tests is
    end Compiler;
 
    package Binder is
-      case Scip_Ada_Config.Alire_Host_OS is
-         when "windows" =>
-            for Switches ("Ada") use ();
-         when others =>
-            for Switches ("Ada") use ("-Es");
-      end case;
+      for Switches ("Ada") use ("-Es");
    end Binder;
 
    package Linker is
