@@ -203,14 +203,23 @@ as documents belonging to the current package.
 
 If a GPR cannot load (for example, an imported project is missing), diagnostics
 identify the failure and indexing attempts a **limited literal `Source_Dirs`
-fallback** with `Auto_Provider`. This fallback does not evaluate variables,
-cases, custom naming or imports. Recoverable Ada syntax errors and unresolved
-names produce warnings while valid declarations/references are retained.
+fallback** with an explicit source-file unit provider. This fallback does not
+evaluate variables, cases, custom naming or imports. Recoverable Ada syntax
+errors and unresolved names produce warnings while valid declarations/references
+are retained.
 Unresolved targets are not guessed; no analyzable declarations, empty/excluded
 inputs, invalid paths and output failures return nonzero.
 
-`--source-dir` and fallback sources are decoded as UTF-8. GPR mode honors the
-project charset (use `-gnatW8` for UTF-8). SCIP ranges explicitly use
+`--source-dir` and fallback sources are decoded as UTF-8. LAL discovers unit
+names and specification/body mappings from syntax, including child, separate
+and multi-unit sources. Discovery and resolution use explicit providers:
+source-directory mode needs no GNAT on `PATH` and starts no compiler-discovery
+subprocess. Only supplied sources and LAL's built-in `Standard` are available;
+unsupplied runtime/external dependencies remain unresolved, not guessed.
+Duplicate name/kind pairs warn and retain the first file in source order;
+files with parse diagnostics supply no mappings but still undergo recoverable
+analysis. GPR mode honors the project charset (use `-gnatW8` for UTF-8).
+SCIP ranges explicitly use
 **UTF-32 code-unit offsets**: zero-based Unicode scalar columns, with each tab
 counted once, independent of UTF-8 disk encoding. Project-root file URIs escape
 spaces and reserved characters; document paths remain ordinary relative paths.
@@ -279,7 +288,7 @@ See [docs/design.md](docs/design.md) and [docs/libadalang.md](docs/libadalang.md
 ```
 
 1. **Project Discovery** — evaluates `.gpr` source selection through `GNATCOLL.Projects`, or recursively scans a source directory, and reads `alire.toml` package metadata when present
-2. **Libadalang Analyzer** — loads the project via `Libadalang.Project_Provider` (falling back to `Auto_Provider` when needed) and walks each AST in a single pass to collect canonical entities, cross-references, signatures, docs, and relationships
+2. **Libadalang Analyzer** — loads the project via `Libadalang.Project_Provider` (using an explicit source-file provider for source directories or GPR recovery) and walks each AST in a single pass to collect canonical entities, cross-references, signatures, docs, and relationships
 3. **SCIP Emitter** — assigns deterministic SCIP symbols, encodes protobuf messages, and writes `index.scip`
 
 ## Contributing

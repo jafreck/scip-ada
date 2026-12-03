@@ -13,6 +13,10 @@ package Test_LAL_Analyzer is
      (T : in out SCIP_Ada.Tests.Fixture);
    procedure Test_Analyze_Source_Dir_Without_GPR
      (T : in out SCIP_Ada.Tests.Fixture);
+   procedure Test_Source_Provider_Multi_Unit
+     (T : in out SCIP_Ada.Tests.Fixture);
+   procedure Test_Source_Provider_Recovery
+     (T : in out SCIP_Ada.Tests.Fixture);
    procedure Test_Advanced_Constructs
      (T : in out SCIP_Ada.Tests.Fixture);
    procedure Test_Exact_Roles

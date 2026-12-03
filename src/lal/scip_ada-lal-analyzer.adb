@@ -13,9 +13,9 @@ with GNATCOLL.VFS;
 
 with Langkit_Support.Slocs;
 with Libadalang.Analysis;
-with Libadalang.Auto_Provider;
 with Libadalang.Common;
 with Libadalang.Project_Provider;
+with SCIP_Ada.LAL.Source_Provider;
 
 package body SCIP_Ada.LAL.Analyzer is
 
@@ -87,33 +87,8 @@ package body SCIP_Ada.LAL.Analyzer is
    end On_Project_Error;
 
    ---------------------------------------------------------------------------
-   --  Create LAL Analysis_Context (Project_Provider / Auto_Provider fallback)
+   --  Create LAL Analysis_Context (GPR / explicit source-file provider)
    ---------------------------------------------------------------------------
-
-   function Make_Auto_Provider
-     (Source_Files : SCIP_Ada.Project.String_Vectors.Vector)
-      return Unit_Provider_Reference
-   is
-      Count : constant Natural := Natural (Source_Files.Length);
-      Files : VFS.File_Array_Access := null;
-   begin
-      Files := new VFS.File_Array (1 .. Count);
-      for I in 1 .. Count loop
-         Files (I) := VFS.Create (VFS."+" (To_String (Source_Files (I))));
-      end loop;
-      declare
-         Provider : constant Unit_Provider_Reference :=
-           Libadalang.Auto_Provider.Create_Auto_Provider_Reference
-             (Files.all, Charset => "utf-8");
-      begin
-         VFS.Unchecked_Free (Files);
-         return Provider;
-      end;
-   exception
-      when others =>
-         VFS.Unchecked_Free (Files);
-         raise;
-   end Make_Auto_Provider;
 
    function Create_Analysis_Context
      (Project_Path : String;
@@ -203,7 +178,8 @@ package body SCIP_Ada.LAL.Analyzer is
                Ada.Text_IO.Put_Line
                  (Ada.Text_IO.Standard_Error,
                   "warning: GPR project load failed; " &
-                  "falling back to Auto_Provider (UTF-8 sources)");
+                  "falling back to explicit source-file provider " &
+                  "(UTF-8 sources)");
                if Tree /= null then
                   Tree.Unload;
                   Prj.Free (Tree);
@@ -213,10 +189,10 @@ package body SCIP_Ada.LAL.Analyzer is
                end if;
                Charset := To_Unbounded_String ("utf-8");
                Runtime_Files.Clear;
-               Provider := Make_Auto_Provider (Source_Files);
+               Provider := Source_Provider.Create (Source_Files);
          end;
       else
-         Provider := Make_Auto_Provider (Source_Files);
+         Provider := Source_Provider.Create (Source_Files);
       end if;
 
       return Create_Context

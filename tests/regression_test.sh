@@ -64,6 +64,35 @@ json_check source-only.scip.json '
   || fail "source-only indexing created build artifacts"
 pass "source-only GPR indexing resolves an exact cross-file target without build artifacts"
 
+mkdir compiler-free-bin
+cat > compiler-free-bin/gnatls <<'SH'
+#!/bin/sh
+printf '%s\n' "$0" >> "$SCIP_ADA_DISCOVERY_LOG"
+exit 91
+SH
+chmod +x compiler-free-bin/gnatls
+for tool in gcc cc gnat gnatmake gprls gprconfig gprbuild; do
+  cp compiler-free-bin/gnatls "compiler-free-bin/$tool"
+done
+# Run the built executable directly: alr exec would prepend the real toolchain.
+PATH="$WORK_DIR/compiler-free-bin" \
+  SCIP_ADA_DISCOVERY_LOG="$WORK_DIR/compiler-discovery.log" \
+  "$SCIP_ADA" index --source-dir source-only/src \
+  --output compiler-free.scip --quiet 2> compiler-free.log
+[ ! -s compiler-discovery.log ] \
+  || { cat compiler-discovery.log; fail "source discovery invoked a compiler tool"; }
+grep -F 'unresolved name(s); no guessed targets emitted' compiler-free.log >/dev/null \
+  || fail "unsupplied runtime dependency was not diagnosed"
+decode compiler-free.scip
+json_check compiler-free.scip.json '
+  exact_documents(["multi_main.adb","utils-strings.adb",
+                   "utils-strings.ads","utils.adb","utils.ads"])
+  and links_to("multi_main.adb"; 6; 37; "utils.ads"; 2; 13)
+  and links_to("utils.adb"; 4; 14; "utils.ads"; 2; 18)
+  and ([.documents[] | select(.relative_path == "multi_main.adb")
+        | .occurrences[] | select(.range[0] == 0)] | length == 0)'
+pass "source-directory resolution needs no compiler on PATH or compiler-discovery subprocess"
+
 mkdir missing-project
 cp -R source-only/src missing-project/src
 cat > missing-project/missing.gpr <<'GPR'
@@ -77,14 +106,14 @@ GPR
   --output missing-project.scip --quiet 2> missing-project.log
 grep -F unavailable_dependency missing-project.log >/dev/null \
   || fail "missing imported GPR was not diagnosed"
-grep -E 'GPR project load failed.*Auto_Provider.*limited literal' missing-project.log >/dev/null \
+grep -E 'GPR project load failed.*source-file provider.*limited literal' missing-project.log >/dev/null \
   || fail "limited GPR fallback was not diagnosed"
 decode missing-project.scip
 json_check missing-project.scip.json '
   exact_documents(["src/multi_main.adb","src/utils-strings.adb",
                    "src/utils-strings.ads","src/utils.adb","src/utils.ads"])
   and links_to("src/multi_main.adb"; 6; 37; "src/utils.ads"; 2; 13)'
-pass "missing imported GPR reports the dependency and recovers with Auto_Provider"
+pass "missing imported GPR reports the dependency and recovers with the source-file provider"
 
 mkdir partial
 cp "$SCRIPT_DIR/fixtures/overloads/overloads.gpr" partial/
@@ -121,27 +150,33 @@ package Missing_Types is
    type Broken is new Does_Not_Exist;
 end Missing_Types;
 ADA
-"$SCIP_ADA" index --project partial/overloads.gpr \
-  --output partial.scip --quiet 2> partial.log
-grep -E 'partial.adb:[0-9]+:[0-9]+:.*' partial.log >/dev/null \
-  || fail "recoverable syntax error was not diagnosed"
-grep -F 'unresolved name(s); no guessed targets emitted' partial.log >/dev/null \
-  || fail "unresolved names were not diagnosed"
-decode partial.scip
-json_check partial.scip.json '
-  exact_documents(["src/converters.adb","src/converters.ads","src/overloads_main.adb",
-                   "src/partial.adb","src/missing_types.ads"])
-  and links_to("src/partial.adb"; 12; 4; "src/partial.adb"; 4; 4)
-  and (at("src/partial.adb"; 12; 4).symbol_roles == 4)
-  and links_to("src/partial.adb"; 13; 15; "src/converters.ads"; 11; 14)
-  and links_to("src/partial.adb"; 18; 15; "src/converters.ads"; 13; 14)
-  and ([.documents[] | select(.relative_path == "src/partial.adb")
-        | .occurrences[] | select(.range[0] == 13 or .range[0] == 14
-                                 or .range[0] == 15 or .range[0] == 22)]
-       | length == 0)
-  and ([.documents[] | select(.relative_path == "src/missing_types.ads")
-        | .symbols[]?.relationships[]?] | length == 0)'
-pass "broken Ada retains valid exact targets without guessed unresolved/ambiguous links"
+for mode in project source-dir; do
+  if [ "$mode" = project ]; then
+    args=(--project partial/overloads.gpr)
+  else
+    args=(--source-dir partial)
+  fi
+  "$SCIP_ADA" index "${args[@]}" --output partial.scip --quiet 2> partial.log
+  grep -E 'partial.adb:[0-9]+:[0-9]+:.*' partial.log >/dev/null \
+    || fail "recoverable syntax error was not diagnosed"
+  grep -F 'unresolved name(s); no guessed targets emitted' partial.log >/dev/null \
+    || fail "unresolved names were not diagnosed"
+  decode partial.scip
+  json_check partial.scip.json '
+    exact_documents(["src/converters.adb","src/converters.ads","src/overloads_main.adb",
+                     "src/partial.adb","src/missing_types.ads"])
+    and links_to("src/partial.adb"; 12; 4; "src/partial.adb"; 4; 4)
+    and (at("src/partial.adb"; 12; 4).symbol_roles == 4)
+    and links_to("src/partial.adb"; 13; 15; "src/converters.ads"; 11; 14)
+    and links_to("src/partial.adb"; 18; 15; "src/converters.ads"; 13; 14)
+    and ([.documents[] | select(.relative_path == "src/partial.adb")
+          | .occurrences[] | select(.range[0] == 13 or .range[0] == 14
+                                   or .range[0] == 15 or .range[0] == 22)]
+         | length == 0)
+    and ([.documents[] | select(.relative_path == "src/missing_types.ads")
+          | .symbols[]?.relationships[]?] | length == 0)'
+  pass "$mode broken Ada retains valid exact targets without guessed unresolved/ambiguous links"
+done
 
 # Each ambiguous expression is isolated: unrelated failures must not supply
 # the warning or hide an arbitrary overload chosen for this call.

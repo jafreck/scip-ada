@@ -58,13 +58,24 @@ In one AST traversal per source file it extracts:
 3. **Documentation comments** — leading `--` comments before declarations
 4. **Type & override relationships** — derived types, implemented interfaces, and `P_Base_Subp_Declarations`
 5. **Fine-grained symbol kinds** — `Interface`, `Class` (tagged/task/protected), `Struct` (untagged record), `Parameter`, `Field`, `TypeParameter`, etc.
-6. **Project resolution** — uses `Libadalang.Project_Provider` (with `GNATCOLL.Projects`) for `.gpr` projects, with automatic fallback to `Libadalang.Auto_Provider` when GPR loading fails or when indexing via `--source-dir`
+6. **Project resolution** — uses `Libadalang.Project_Provider` (with `GNATCOLL.Projects`) for `.gpr` projects, with an explicit `SCIP_Ada.LAL.Source_Provider` when GPR loading fails or when indexing via `--source-dir`
 
 Discovery also uses `GNATCOLL.Projects`, so the files indexed match evaluated
 GPR source attributes rather than a textual approximation. The local set is
 root-project and inherited sources under the GPR directory; imported projects
 are resolution-only. Invalid GPRs produce diagnostics before limited literal
 source-directory recovery.
+
+The source-file provider discovers names/kinds using LAL's syntactic properties
+and records each compilation unit's file and PLE root index. It handles multiple
+units per file, child/generic units and separate subunits without filename
+assumptions. Even its parse-only discovery context has an explicit empty
+provider: no default empty-GPR initialization or `gnatls` subprocess is needed.
+Only supplied sources and LAL's built-in `Standard` are available in this mode;
+missing runtime/external units return diagnostic-bearing analysis units.
+Duplicate name/kind pairs warn and keep the first source-vector entry.
+Diagnostic-bearing and pragma-only files supply no mappings; the analyzer still
+parses input files independently for recoverable declarations and diagnostics.
 
 Reference queries disable `Imprecise_Fallback`. Expected `Property_Error`s are
 handled narrowly; unrelated exceptions reach the CLI and cause failure.

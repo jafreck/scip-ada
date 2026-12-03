@@ -18,9 +18,9 @@ package SCIP_Ada.LAL.Analyzer is
    --
    --  If Project_Path is non-empty, loads the GPR project via
    --  GNATCOLL.Projects + Libadalang.Project_Provider (with automatic
-   --  fallback to Libadalang.Auto_Provider if GPR loading fails, e.g. due
-   --  to missing external dependencies).  When Project_Path is empty, uses
-   --  Libadalang.Auto_Provider over Source_Files.
+   --  fallback to an explicit source-file provider if GPR loading fails, e.g.
+   --  due to missing external dependencies).  When Project_Path is empty, uses
+   --  the same provider over UTF-8 Source_Files, without compiler discovery.
    function Analyze_Project
      (Project_Path : String;
       Source_Files : SCIP_Ada.Project.String_Vectors.Vector;

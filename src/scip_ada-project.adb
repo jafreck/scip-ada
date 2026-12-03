@@ -477,7 +477,8 @@ package body SCIP_Ada.Project is
             Ada.Text_IO.Put_Line
               (Ada.Text_IO.Standard_Error,
                "warning: GPR project load failed; falling back to " &
-               "Auto_Provider with limited literal Source_Dirs discovery " &
+               "explicit source-file provider with limited literal " &
+               "Source_Dirs discovery " &
                "(no variables, cases, naming rules or imported projects)");
       end;
 

@@ -1,7 +1,12 @@
 with AUnit.Assertions;
 with Ada.Directories;
 with Ada.Strings.Unbounded;
+with Langkit_Support.Slocs;
+with Langkit_Support.Text;
+with Libadalang.Analysis;
+with Libadalang.Common;
 with SCIP_Ada.LAL.Analyzer;
+with SCIP_Ada.LAL.Source_Provider;
 with SCIP_Ada.LAL.Types;
 with SCIP_Ada.Project;
 
@@ -51,14 +56,19 @@ package body Test_LAL_Analyzer is
          ": expected exactly one occurrence, got" & Natural'Image (Matches));
    end Assert_Occurrence;
 
-   function Analyze_Fixture (Name : String) return Semantic_Model is
+   function Analyze_Fixture
+     (Name : String; Source_Only : Boolean := False) return Semantic_Model
+   is
       GPR : constant String :=
         Ada.Directories.Full_Name (Fixtures & Name & "/" & Name & ".gpr");
       Info : constant SCIP_Ada.Project.Project_Info :=
-        SCIP_Ada.Project.Discover_From_GPR (GPR);
+        (if Source_Only then SCIP_Ada.Project.Discover_From_Directory
+           (Ada.Directories.Containing_Directory (GPR))
+         else SCIP_Ada.Project.Discover_From_GPR (GPR));
    begin
       return SCIP_Ada.LAL.Analyzer.Analyze_Project
-        (GPR, Info.Source_Files, To_String (Info.Project_Root));
+        ((if Source_Only then "" else GPR),
+         Info.Source_Files, To_String (Info.Project_Root));
    end Analyze_Fixture;
 
    procedure Test_Analyze_Hello_GPR
@@ -287,9 +297,168 @@ package body Test_LAL_Analyzer is
       Assert_Occurrence (Model, "multi_main.adb", 6, 37, Add_Ent);
    end Test_Analyze_Source_Dir_Without_GPR;
 
-   procedure Test_Advanced_Constructs (T : in out SCIP_Ada.Tests.Fixture) is
+   function Referenced_Name
+     (Unit : Libadalang.Analysis.Analysis_Unit;
+      Line, Column : Positive)
+      return Libadalang.Analysis.Defining_Name
+   is
+      use Langkit_Support.Slocs;
+      use Libadalang.Analysis;
+      Result : constant Defining_Name := Unit.Root.Lookup
+        ((Line_Number (Line), Column_Number (Column)))
+        .As_Name.P_Referenced_Defining_Name;
+   begin
+      AUnit.Assertions.Assert
+        (not Result.Is_Null, "source provider: unresolved test reference");
+      return Result;
+   end Referenced_Name;
+
+   procedure Test_Source_Provider_Multi_Unit
+     (T : in out SCIP_Ada.Tests.Fixture)
+   is
       pragma Unreferenced (T);
-      Model : constant Semantic_Model := Analyze_Fixture ("semantics");
+      use Langkit_Support.Slocs;
+      use Libadalang.Analysis;
+      use Libadalang.Common;
+      Dir : constant String :=
+        Ada.Directories.Full_Name (Fixtures & "source_provider/src");
+      Info : constant SCIP_Ada.Project.Project_Info :=
+        SCIP_Ada.Project.Discover_From_Directory (Dir);
+      Provider : Unit_Provider_Reference :=
+        SCIP_Ada.LAL.Source_Provider.Create (Info.Source_Files);
+      Context : constant Analysis_Context := Create_Context
+        (Charset => "utf-8", Unit_Provider => Provider, Tab_Stop => 1);
+      Library_Path : constant String :=
+        SCIP_Ada.Project.Normalize_Path (Dir & "/library.adb");
+
+      procedure Assert_Target
+        (Name : Defining_Name; Line, Column : Positive)
+      is
+      begin
+         AUnit.Assertions.Assert
+           (SCIP_Ada.Project.Normalize_Path (Name.Unit.Get_Filename) =
+              Library_Path
+            and then Name.Sloc_Range.Start_Line = Line_Number (Line)
+            and then Name.Sloc_Range.Start_Column = Column_Number (Column),
+            "source provider: reference chose the wrong unit or PLE root");
+      end Assert_Target;
+   begin
+      --  The context must retain the completed map after the caller drops it.
+      Provider := No_Unit_Provider_Reference;
+      declare
+         Main : constant Analysis_Unit :=
+           Context.Get_From_Provider ("CHECK_MAPPING", Unit_Body);
+         Read_Value : constant Defining_Name :=
+           Referenced_Name (Main, 5, 35);
+         Adjust : constant Defining_Name :=
+           Referenced_Name (Main, 7, 19);
+         Child : constant Defining_Name :=
+           Referenced_Name (Main, 5, 29);
+         Child_Body : constant Package_Body :=
+           Child.P_Basic_Decl.As_Base_Package_Decl.P_Body_Part;
+         Adjust_Body : constant Body_Node :=
+           Adjust.P_Basic_Decl.P_Body_Part_For_Decl;
+         Integer_Name : constant Defining_Name :=
+           Referenced_Name (Main, 5, 13);
+      begin
+         AUnit.Assertions.Assert
+           (not Main.Has_Diagnostics, "source provider: driver parse failed");
+         Assert_Target (Read_Value, 9, 13);
+         Assert_Target (Adjust, 3, 13);
+         Assert_Target (Referenced_Name (Main, 8, 8), 22, 4);
+         AUnit.Assertions.Assert
+           (not Child_Body.Is_Null
+            and then SCIP_Ada.Project.Normalize_Path
+              (Child_Body.Unit.Get_Filename) = Library_Path
+            and then Child_Body.Sloc_Range.Start_Line = 11,
+            "source provider: child specification/body mapping failed");
+         AUnit.Assertions.Assert
+           (not Adjust_Body.Is_Null
+            and then SCIP_Ada.Project.Normalize_Path
+              (Adjust_Body.Unit.Get_Filename) = Library_Path
+            and then Adjust_Body.Sloc_Range.Start_Line = 15,
+            "source provider: separate body mapping failed");
+         Assert_Target
+           (Referenced_Name (Adjust_Body.Unit, 17, 11), 15, 18);
+         AUnit.Assertions.Assert
+           (Integer_Name.P_Fully_Qualified_Name = "Standard.Integer",
+            "source provider: built-in Standard.Integer did not resolve");
+      end;
+      declare
+         Model : constant Semantic_Model :=
+           SCIP_Ada.LAL.Analyzer.Analyze_Project
+             ("", Info.Source_Files, Dir);
+         Read_Value : constant Entity_Info :=
+           Entity_At (Model, "library.adb", 9, 13);
+         Adjust : constant Entity_Info :=
+           Entity_At (Model, "library.adb", 3, 13);
+      begin
+         Assert_Occurrence (Model, "driver.adb", 5, 35, Read_Value);
+         Assert_Occurrence (Model, "driver.adb", 7, 19, Adjust);
+         Assert_Occurrence
+           (Model, "library.adb", 12, 13, Read_Value, Role_Definition);
+         Assert_Occurrence
+           (Model, "library.adb", 6, 13, Adjust, Role_Definition);
+         Assert_Occurrence
+           (Model, "library.adb", 15, 10, Adjust, Role_Definition);
+      end;
+   end Test_Source_Provider_Multi_Unit;
+
+   procedure Test_Source_Provider_Recovery
+     (T : in out SCIP_Ada.Tests.Fixture)
+   is
+      pragma Unreferenced (T);
+      use Langkit_Support.Slocs;
+      use Langkit_Support.Text;
+      use Libadalang.Analysis;
+      use Libadalang.Common;
+      Dir : constant String :=
+        Ada.Directories.Full_Name (Fixtures & "source_provider/recovery");
+      Files : SCIP_Ada.Project.String_Vectors.Vector;
+   begin
+      Files.Append (To_Unbounded_String (Dir & "/first.ads"));
+      Files.Append (To_Unbounded_String (Dir & "/second.ads"));
+      Files.Append (To_Unbounded_String (Dir & "/broken.ads"));
+      Files.Append (To_Unbounded_String (Dir & "/pragmas.ads"));
+      Files.Append (To_Unbounded_String (Dir & "/no_body.adb"));
+      Files.Append (To_Unbounded_String (Dir & "/absent.ads"));
+      declare
+         Context : constant Analysis_Context := Create_Context
+           (Charset => "utf-8",
+            Unit_Provider => SCIP_Ada.LAL.Source_Provider.Create (Files));
+         Main : constant Analysis_Unit := Context.Get_From_Buffer
+           ("recovery.adb", Buffer =>
+              "with DUPLICATE; procedure Recovery is " &
+              "X : Integer := Duplicate.Selected; begin null; end Recovery;");
+         Selected : constant Defining_Name :=
+           Referenced_Name (Main, 1, 64);
+
+         procedure Assert_Missing
+           (Name : Text_Type; Kind : Analysis_Unit_Kind := Unit_Specification)
+         is
+            Missing : constant Analysis_Unit :=
+              Context.Get_From_Provider (Name, Kind);
+         begin
+            AUnit.Assertions.Assert
+              (Missing.Has_Diagnostics and then Missing.Root.Is_Null,
+               "source provider: missing/broken unit gained a target");
+         end Assert_Missing;
+      begin
+         AUnit.Assertions.Assert
+           (SCIP_Ada.Project.Normalize_Path (Selected.Unit.Get_Filename) =
+              SCIP_Ada.Project.Normalize_Path (Dir & "/first.ads")
+            and then Selected.Sloc_Range.Start_Line = 2,
+            "source provider: duplicate selection is not first-wins");
+         Assert_Missing ("Broken");
+         Assert_Missing ("Absent");
+         Assert_Missing ("Unknown");
+         Assert_Missing ("Duplicate", Unit_Body);
+      end;
+   end Test_Source_Provider_Recovery;
+
+   procedure Check_Advanced_Constructs (Source_Only : Boolean) is
+      Model : constant Semantic_Model :=
+        Analyze_Fixture ("semantics", Source_Only);
       Spec : constant String := "src/semantics.ads";
       Main : constant String := "src/semantic_main.adb";
       Plus : constant Entity_Info := Entity_At (Model, Spec, 3, 13);
@@ -319,6 +488,13 @@ package body Test_LAL_Analyzer is
       Assert_Occurrence (Model, Main, 28, 6, Open);
       Assert_Occurrence
         (Model, "src/semantics.adb", 19, 13, Open, Role_Definition);
+   end Check_Advanced_Constructs;
+
+   procedure Test_Advanced_Constructs (T : in out SCIP_Ada.Tests.Fixture) is
+      pragma Unreferenced (T);
+   begin
+      Check_Advanced_Constructs (Source_Only => False);
+      Check_Advanced_Constructs (Source_Only => True);
    end Test_Advanced_Constructs;
 
    procedure Test_Exact_Roles (T : in out SCIP_Ada.Tests.Fixture) is
@@ -406,11 +582,10 @@ package body Test_LAL_Analyzer is
       end loop;
    end Test_Local_Shadowing;
 
-   procedure Test_Callback_And_Private_Overload
-     (T : in out SCIP_Ada.Tests.Fixture)
+   procedure Check_Callback_And_Private_Overload (Source_Only : Boolean)
    is
-      pragma Unreferenced (T);
-      Model : constant Semantic_Model := Analyze_Fixture ("semantics");
+      Model : constant Semantic_Model :=
+        Analyze_Fixture ("semantics", Source_Only);
       Spec : constant String := "src/callback_cases.ads";
       Body_Path : constant String := "src/callback_cases.adb";
       Public_Find : constant Entity_Info := Entity_At (Model, Spec, 4, 13);
@@ -433,6 +608,15 @@ package body Test_LAL_Analyzer is
          and then Spec_E.Key /= Body_E.Key,
          "anonymous callback profile parameters are document-local");
       Assert_Occurrence (Model, Body_Path, 9, 24, Body_E);
+   end Check_Callback_And_Private_Overload;
+
+   procedure Test_Callback_And_Private_Overload
+     (T : in out SCIP_Ada.Tests.Fixture)
+   is
+      pragma Unreferenced (T);
+   begin
+      Check_Callback_And_Private_Overload (Source_Only => False);
+      Check_Callback_And_Private_Overload (Source_Only => True);
    end Test_Callback_And_Private_Overload;
 
 end Test_LAL_Analyzer;

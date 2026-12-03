@@ -134,6 +134,15 @@ package body SCIP_Ada.Tests.Suite is
 
       Result.Add_Test
         (Caller.Create
+           ("LAL Source Provider Multi-Unit Unicode and Separate Units",
+            Test_LAL_Analyzer.Test_Source_Provider_Multi_Unit'Access));
+      Result.Add_Test
+        (Caller.Create
+           ("LAL Source Provider Duplicates and Recovery",
+            Test_LAL_Analyzer.Test_Source_Provider_Recovery'Access));
+
+      Result.Add_Test
+        (Caller.Create
            ("LAL Analyzer Advanced Constructs",
             Test_LAL_Analyzer.Test_Advanced_Constructs'Access));
       Result.Add_Test
